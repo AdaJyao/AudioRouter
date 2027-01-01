@@ -100,7 +100,7 @@ internal sealed class TrayAppContext : ApplicationContext
         _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Program.ShowEventName);
         _showWait = ThreadPool.RegisterWaitForSingleObject(_showEvent, OnShowSignal, null, Timeout.Infinite, executeOnlyOnce: false);
 
-        _strip = new TaskbarStrip(() => ShowFlyout(), () => ShowTrayMenu());
+        _strip = new TaskbarStrip(ToggleFlyoutFromStrip, () => ShowTrayMenu());
         _stripTimer = new System.Windows.Forms.Timer { Interval = 500 };
         _stripTimer.Tick += (_, _) => UpdateTaskbarStrip();
         _stripTimer.Start();
@@ -508,6 +508,7 @@ internal sealed class TrayAppContext : ApplicationContext
         return null;
     }
 
+    /// <summary>托盘图标左键：切换面板显示/隐藏（不退出后台）。</summary>
     private void ToggleFlyout()
     {
         if (_flyout.Visible)
@@ -515,10 +516,22 @@ internal sealed class TrayAppContext : ApplicationContext
             _flyout.Hide();
             return;
         }
-        if (_flyout.WasRecentlyDeactivated) return; // 托盘点击导致的失焦隐藏：视为关闭
         var r = GetIconRect();
         if (r is Rectangle rr && LooksLikeTrayAnchor(rr)) _flyout.ShowAtTray(rr);
         else ShowFlyout();
+    }
+
+    /// <summary>任务栏挂件左键：点一下打开、再点一下关闭（只隐藏面板，进程继续驻留后台）。</summary>
+    private void ToggleFlyoutFromStrip()
+    {
+        if (_flyout.Visible)
+        {
+            _flyout.Hide();
+            TrayLog.Write("strip: click -> hide flyout (app stays running)");
+            return;
+        }
+        ShowFlyout();
+        TrayLog.Write("strip: click -> show flyout");
     }
 
     private void ShowFlyout()
