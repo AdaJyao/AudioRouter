@@ -9,10 +9,11 @@ using System.Windows.Forms;
 namespace AudioRouter.Tray;
 
 /// <summary>
-/// 任务栏挂件条带（设计借鉴 BatteryHub：设备小挂件直接画在任务栏上、通知区域左侧）：
+/// 任务栏挂件条带（设计借鉴 BatteryHub：小挂件直接画在任务栏上、通知区域左侧）：
 /// 顶置分层弹窗（WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST，owner = Shell_TrayWnd），
-/// 用 UpdateLayeredWindow 逐像素 alpha 绘制：每个正在发声的输出端点一个小挂件 = 环形电平 + 端点短名。
-/// 左键打开浮窗，右键打开托盘菜单；任务栏自动隐藏 / 全屏应用 / 竖排任务栏时整体隐藏。
+/// UpdateLayeredWindow 逐像素 alpha：每个正在发声的输出端点 = 细环形电平 + 短名，直接透明叠加在任务栏上
+/// （默认无任何底框/背景，仅悬停时显示淡高亮）；左键开浮窗、右键托盘菜单；自动避让其他任务栏挂件；
+/// 任务栏自动隐藏 / 全屏应用 / 竖排任务栏时隐藏。
 /// </summary>
 internal sealed class TaskbarStrip : IDisposable
 {
@@ -25,7 +26,9 @@ internal sealed class TaskbarStrip : IDisposable
     private const uint WS_EX_LAYERED = 0x00080000, WS_EX_TOOLWINDOW = 0x00000080, WS_EX_TOPMOST = 0x00000008, WS_EX_NOACTIVATE = 0x08000000;
     private const uint SWP_NOSIZE = 0x0001, SWP_NOMOVE = 0x0002, SWP_NOACTIVATE = 0x0010, SWP_SHOWWINDOW = 0x0040;
     private const int SW_HIDE = 0;
-    private const uint WM_DESTROY = 0x0002, WM_MOUSEACTIVATE = 0x0021, WM_LBUTTONUP = 0x0202, WM_RBUTTONUP = 0x0205, WM_NCDESTROY = 0x0082;
+    private const uint WM_DESTROY = 0x0002, WM_MOUSEMOVE = 0x0200, WM_LBUTTONUP = 0x0202, WM_RBUTTONUP = 0x0205;
+    private const uint WM_MOUSELEAVE = 0x02A3, WM_MOUSEACTIVATE = 0x0021, WM_NCDESTROY = 0x0082;
+    private const uint TME_LEAVE = 0x00000002;
     private const uint ULW_ALPHA = 2;
     private static readonly IntPtr HwndTopmost = new(-1);
 
@@ -54,6 +57,14 @@ internal sealed class TaskbarStrip : IDisposable
 
     [StructLayout(LayoutKind.Sequential)]
     private struct BLENDFUNCTION { public byte BlendOp, BlendFlags, SourceConstantAlpha, AlphaFormat; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct TRACKMOUSEEVENT
+    {
+        public uint cbSize, dwFlags;
+        public IntPtr hwndTrack;
+        public uint dwHoverTime;
+    }
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     private static extern ushort RegisterClassExW(ref WNDCLASSEXW wc);
@@ -84,20 +95,15 @@ internal sealed class TaskbarStrip : IDisposable
     private static extern IntPtr LoadCursorW(IntPtr hInstance, IntPtr cursor);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     private static extern IntPtr GetModuleHandleW(string? name);
+    [DllImport("user32.dll")] private static extern bool TrackMouseEvent(ref TRACKMOUSEEVENT tme);
 
     private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
-    [DllImport("user32.dll")]
-    private static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
-    [DllImport("user32.dll")]
-    private static extern bool EnumChildWindows(IntPtr parent, EnumWindowsProc cb, IntPtr lParam);
-    [DllImport("gdi32.dll", SetLastError = true)]
-    private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
-    [DllImport("gdi32.dll")]
-    private static extern bool DeleteDC(IntPtr hdc);
-    [DllImport("gdi32.dll")]
-    private static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
-    [DllImport("gdi32.dll")]
-    private static extern bool DeleteObject(IntPtr obj);
+    [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, EnumWindowsProc cb, IntPtr lParam);
+    [DllImport("gdi32.dll", SetLastError = true)] private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+    [DllImport("gdi32.dll")] private static extern bool DeleteDC(IntPtr hdc);
+    [DllImport("gdi32.dll")] private static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
+    [DllImport("gdi32.dll")] private static extern bool DeleteObject(IntPtr obj);
 
     private static readonly HashSet<string> SystemTrayClasses = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -118,8 +124,16 @@ internal sealed class TaskbarStrip : IDisposable
     private IntPtr _hwnd;
     private IntPtr _owner;
     private bool _disposed;
-    private bool _loggedFail;
     private bool _loggedShown;
+    private bool _hover;
+
+    // 最近一次渲染参数（悬停状态变化时用同样参数立即重绘）
+    private List<Widget>? _lastWidgets;
+    private IntPtr _lastTb;
+    private Rectangle _lastTaskbar, _lastTray;
+    private float _lastScale;
+    private bool _lastLight;
+    private bool _hasLast;
 
     public TaskbarStrip(Action leftClick, Action rightClick)
     {
@@ -160,6 +174,22 @@ internal sealed class TaskbarStrip : IDisposable
         {
             case WM_MOUSEACTIVATE:
                 return new IntPtr(3); // MA_NOACTIVATE
+            case WM_MOUSEMOVE:
+                if (!_hover)
+                {
+                    _hover = true;
+                    var tme = new TRACKMOUSEEVENT { cbSize = (uint)Marshal.SizeOf<TRACKMOUSEEVENT>(), dwFlags = TME_LEAVE, hwndTrack = hWnd };
+                    TrackMouseEvent(ref tme);
+                    Repaint();
+                }
+                return IntPtr.Zero;
+            case WM_MOUSELEAVE:
+                if (_hover)
+                {
+                    _hover = false;
+                    Repaint();
+                }
+                return IntPtr.Zero;
             case WM_LBUTTONUP:
                 try { _leftClick(); } catch { }
                 return IntPtr.Zero;
@@ -203,6 +233,7 @@ internal sealed class TaskbarStrip : IDisposable
     {
         try
         {
+            _hover = false;
             if (_hwnd != IntPtr.Zero && IsWindow(_hwnd) && IsWindowVisible(_hwnd)) ShowWindow(_hwnd, SW_HIDE);
         }
         catch { }
@@ -215,7 +246,7 @@ internal sealed class TaskbarStrip : IDisposable
         try { DestroyWindowSafe(); } catch { }
     }
 
-    /// <summary>端点短名：去掉「扬声器 (…)/Speaker (…)/Headphone (…)」前缀，过长截断。</summary>
+    /// <summary>端点短名：去掉「扬声器 (…)/Speaker (…)/Headphone (…)」前缀；超过 9 字截成 8 字 + …</summary>
     public static string ShortName(string? fullName)
     {
         string s = (fullName ?? "").Trim();
@@ -228,7 +259,7 @@ internal sealed class TaskbarStrip : IDisposable
                 s = s[(p + 1)..].TrimEnd(')', ' ', '）');
         }
         if (string.IsNullOrWhiteSpace(s)) s = (fullName ?? "音频").Trim();
-        if (s.Length > 11) s = s[..10] + "…";
+        if (s.Length > 9) s = s[..8] + "…";
         return s;
     }
 
@@ -282,23 +313,38 @@ internal sealed class TaskbarStrip : IDisposable
         }
     }
 
+    private void Repaint()
+    {
+        if (!_hasLast || _lastWidgets == null) return;
+        Render(_lastWidgets, _lastTb, _lastTaskbar, _lastTray, _lastScale, _lastLight);
+    }
+
     public void Render(IReadOnlyList<Widget> widgets, IntPtr taskbarHwnd, Rectangle taskbar, Rectangle tray, float scale, bool light)
     {
+        _lastWidgets = widgets.ToList();
+        _lastTb = taskbarHwnd;
+        _lastTaskbar = taskbar;
+        _lastTray = tray;
+        _lastScale = scale;
+        _lastLight = light;
+        _hasLast = true;
+
         if (_disposed || widgets.Count == 0) { Hide(); return; }
         EnsureWindow(taskbarHwnd);
-        if (_hwnd == IntPtr.Zero) { TrayLog.Write("strip: CreateWindowEx failed err=" + Marshal.GetLastWin32Error()); return; }
+        if (_hwnd == IntPtr.Zero) return;
 
         float s = Math.Max(0.75f, scale);
         var t = Theme.Build(light);
 
-        float fsPx = MathF.Round(12.5f * s);
+        // 紧凑尺寸：去掉大胶囊底框，直接透明叠加在任务栏上
+        float fsPx = MathF.Max(9f, MathF.Round(10.5f * s));
         using var font = new Font("Microsoft YaHei UI", fsPx, FontStyle.Bold, GraphicsUnit.Pixel);
         using var sf = new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.None };
-        int padX = (int)Math.Round(12 * s);
-        int ringD = (int)Math.Round(15 * s);
-        int ringGap = (int)Math.Round(6 * s);
-        int itemGap = (int)Math.Round(14 * s);
-        float ringTh = Math.Max(2f, 2.2f * s);
+        int padX = (int)Math.Round(5 * s);
+        int ringD = (int)Math.Round(12 * s);
+        int ringGap = (int)Math.Round(4 * s);
+        int itemGap = (int)Math.Round(10 * s);
+        float ringTh = MathF.Max(1.5f, 1.7f * s);
 
         var widths = new float[widgets.Count];
         using (var mb = new Bitmap(1, 1))
@@ -310,14 +356,14 @@ internal sealed class TaskbarStrip : IDisposable
         float totalText = 0f;
         foreach (var w in widths) totalText += w;
         int width = padX * 2 + widgets.Count * (ringD + ringGap) + (widgets.Count - 1) * itemGap + (int)Math.Ceiling(totalText);
-        int height = (int)Math.Round(28 * s);
-        int maxH = taskbar.Height - (int)Math.Round(14 * s);
+        int height = (int)Math.Round(24 * s);
+        int maxH = taskbar.Height - (int)Math.Round(16 * s);
         if (maxH >= (int)Math.Round(16 * s) && height > maxH) height = maxH;
 
         int rightEdge = tray.Width > 0 ? tray.Left : taskbar.Right - (int)Math.Round(230 * s);
-        int x = rightEdge - width - (int)Math.Round(8 * s);
+        int x = rightEdge - width - (int)Math.Round(6 * s);
         int y = taskbar.Top + (taskbar.Height - height) / 2;
-        x = AvoidOverlap(taskbarHwnd, taskbar, x, y, width, height, (int)Math.Round(8 * s));
+        x = AvoidOverlap(taskbarHwnd, taskbar, x, y, width, height, (int)Math.Round(6 * s));
         if (x < taskbar.Left + 2) { Hide(); return; }
 
         using var bmp = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
@@ -326,21 +372,22 @@ internal sealed class TaskbarStrip : IDisposable
         g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
         g.Clear(Color.Transparent);
 
-        using (var path = RoundedPath(0, 0, width, height, height / 2f))
+        // 平时完全透明（无底框）；仅悬停时显示一层淡高亮，提示可点击
+        if (_hover)
         {
-            var bgColor = light ? Color.FromArgb(240, 250, 250, 252) : Color.FromArgb(240, 30, 31, 37);
-            using (var bg = new SolidBrush(bgColor)) g.FillPath(bg, path);
-            using var border = new Pen(light ? Color.FromArgb(60, 0, 0, 0) : Color.FromArgb(60, 255, 255, 255), Math.Max(1f, MathF.Round(s)));
-            g.DrawPath(border, path);
+            using var path = RoundedPath(0, 0, width, height, height / 2f);
+            var hi = light ? Color.FromArgb(30, 0, 0, 0) : Color.FromArgb(48, 255, 255, 255);
+            using var bg = new SolidBrush(hi);
+            g.FillPath(bg, path);
         }
 
         int cx = padX;
+        var trackColor = light ? Color.FromArgb(0xA3, 0xA9, 0xB4) : Color.FromArgb(0x80, 0x86, 0x92);
         for (int i = 0; i < widgets.Count; i++)
         {
             var w = widgets[i];
             float ringTop = (height - ringD) / 2f;
             var ringRect = new RectangleF(cx, ringTop, ringD, ringD);
-            var trackColor = light ? Color.FromArgb(0xCF, 0xD5, 0xDF) : Color.FromArgb(0x49, 0x4C, 0x5A);
             using (var trackPen = new Pen(trackColor, ringTh))
                 g.DrawEllipse(trackPen, ringRect.X + ringTh / 2, ringRect.Y + ringTh / 2, ringD - ringTh, ringD - ringTh);
             float lvl = Math.Clamp(w.Level, 0f, 1f);
@@ -356,10 +403,6 @@ internal sealed class TaskbarStrip : IDisposable
             cx += ringD + ringGap + (int)Math.Ceiling(widths[i]) + itemGap;
         }
 
-        if (Environment.GetEnvironmentVariable("AUDIOROUTER_STRIP_DEBUG") == "1")
-        {
-            try { bmp.Save(Path.Combine(AudioRouter.Core.RulesStore.DataDir, "strip-debug.png"), ImageFormat.Png); } catch { }
-        }
         Push(bmp, x, y, width, height);
     }
 
@@ -379,11 +422,6 @@ internal sealed class TaskbarStrip : IDisposable
             var size = new SIZE { Cx = width, Cy = height };
             var blend = new BLENDFUNCTION { BlendOp = 0, BlendFlags = 0, SourceConstantAlpha = 255, AlphaFormat = 1 };
             ulwOk = UpdateLayeredWindow(_hwnd, screenDc, ref ptDst, ref size, memDc, ref ptSrc, 0, ref blend, ULW_ALPHA);
-            if (!ulwOk)
-            {
-                int err = Marshal.GetLastWin32Error();
-                if (!_loggedFail) { _loggedFail = true; TrayLog.Write($"strip: UpdateLayeredWindow failed err={err} hwnd={_hwnd} pos={x},{y} size={width}x{height}"); }
-            }
         }
         finally
         {
@@ -459,8 +497,7 @@ internal sealed class TaskbarStrip : IDisposable
                 if (hit == null || o.Left < hit.Value.Left) hit = o;
             }
             if (hit == null) break;
-            int nx = hit.Value.Left - gap - width;
-            x = nx;
+            x = hit.Value.Left - gap - width;
             if (x < taskbar.Left + 2) break;
         }
         return x;
