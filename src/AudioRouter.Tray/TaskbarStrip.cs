@@ -336,27 +336,31 @@ internal sealed class TaskbarStrip : IDisposable
         float s = Math.Max(0.75f, scale);
         var t = Theme.Build(light);
 
-        // 紧凑尺寸：去掉大胶囊底框，直接透明叠加在任务栏上
+        // 极简尺寸：默认只画小环形（端点名可选才显示文字），直接透明叠加在任务栏上
         float fsPx = MathF.Max(9f, MathF.Round(10.5f * s));
         using var font = new Font("Microsoft YaHei UI", fsPx, FontStyle.Bold, GraphicsUnit.Pixel);
         using var sf = new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.None };
-        int padX = (int)Math.Round(5 * s);
+        int padX = (int)Math.Round(3 * s);
         int ringD = (int)Math.Round(12 * s);
-        int ringGap = (int)Math.Round(4 * s);
-        int itemGap = (int)Math.Round(10 * s);
+        int ringGap = (int)Math.Round(3 * s);
+        int itemGap = (int)Math.Round(5 * s);
         float ringTh = MathF.Max(1.5f, 1.7f * s);
 
+        var hasText = new bool[widgets.Count];
         var widths = new float[widgets.Count];
         using (var mb = new Bitmap(1, 1))
         using (var mg = Graphics.FromImage(mb))
         {
             for (int i = 0; i < widgets.Count; i++)
-                widths[i] = mg.MeasureString(widgets[i].Label, font, 2000, sf).Width;
+            {
+                hasText[i] = !string.IsNullOrEmpty(widgets[i].Label);
+                if (hasText[i]) widths[i] = mg.MeasureString(widgets[i].Label, font, 2000, sf).Width;
+            }
         }
-        float totalText = 0f;
-        foreach (var w in widths) totalText += w;
-        int width = padX * 2 + widgets.Count * (ringD + ringGap) + (widgets.Count - 1) * itemGap + (int)Math.Ceiling(totalText);
-        int height = (int)Math.Round(24 * s);
+        int width = padX * 2 + widgets.Count * ringD + (widgets.Count - 1) * itemGap;
+        for (int i = 0; i < widgets.Count; i++)
+            if (hasText[i]) width += ringGap + (int)Math.Ceiling(widths[i]);
+        int height = (int)Math.Round(20 * s);
         int maxH = taskbar.Height - (int)Math.Round(16 * s);
         if (maxH >= (int)Math.Round(16 * s) && height > maxH) height = maxH;
 
@@ -397,10 +401,13 @@ internal sealed class TaskbarStrip : IDisposable
                 using var fillPen = new Pen(t.PeakFill, ringTh) { StartCap = LineCap.Round, EndCap = LineCap.Round };
                 g.DrawArc(fillPen, ringRect.X + ringTh / 2, ringRect.Y + ringTh / 2, ringD - ringTh, ringD - ringTh, -90f, 359.9f * vis);
             }
-            float textH = g.MeasureString(w.Label, font, 2000, sf).Height;
-            using (var tb = new SolidBrush(t.Text))
+            if (hasText[i])
+            {
+                float textH = g.MeasureString(w.Label, font, 2000, sf).Height;
+                using var tb = new SolidBrush(t.Text);
                 g.DrawString(w.Label, font, tb, cx + ringD + ringGap, (height - textH) / 2f, sf);
-            cx += ringD + ringGap + (int)Math.Ceiling(widths[i]) + itemGap;
+            }
+            cx += ringD + (hasText[i] ? ringGap + (int)Math.Ceiling(widths[i]) : 0) + itemGap;
         }
 
         Push(bmp, x, y, width, height);

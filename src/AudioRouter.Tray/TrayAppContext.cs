@@ -374,11 +374,12 @@ internal sealed class TrayAppContext : ApplicationContext
                     peaks[key] = Math.Max(peaks[key], ss.Peak);
                 }
             }
+            bool labels = s.TaskbarWidgetLabels;
             var widgets = new List<TaskbarStrip.Widget>();
             if (order.Count > 0)
             {
                 foreach (var key in order.OrderByDescending(k => peaks[k]).Take(3))
-                    widgets.Add(new TaskbarStrip.Widget(TaskbarStrip.ShortName(names[key]), peaks[key]));
+                    widgets.Add(new TaskbarStrip.Widget(labels ? TaskbarStrip.ShortName(names[key]) : "", peaks[key]));
                 if (order.Count > 3) widgets.Add(new TaskbarStrip.Widget($"+{order.Count - 3}", 0f));
                 _host.Signal(); // 条带可见期间每 500ms 刷新一轮峰值
             }
@@ -386,7 +387,7 @@ internal sealed class TrayAppContext : ApplicationContext
             {
                 var def = report.Endpoints.FirstOrDefault(e => e.IsDefault) ?? report.Endpoints.FirstOrDefault();
                 if (def == null) { _strip.Hide(); return; }
-                widgets.Add(new TaskbarStrip.Widget(TaskbarStrip.ShortName(def.Name), 0f));
+                widgets.Add(new TaskbarStrip.Widget(labels ? TaskbarStrip.ShortName(def.Name) : "", 0f));
             }
             _strip.Render(widgets, tb, taskbar, tray, scale, Theme.TaskbarPrefersLight());
         }

@@ -10,6 +10,7 @@ public sealed class AppSettings
     public bool AutoCheckUpdates { get; set; } = true;
     public string? LastUpdateCheck { get; set; }
     public bool ShowTaskbarWidget { get; set; } = true;
+    public bool TaskbarWidgetLabels { get; set; }
 }
 
 public static class SettingsStore
