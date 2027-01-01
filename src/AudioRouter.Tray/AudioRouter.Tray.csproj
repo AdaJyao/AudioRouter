@@ -7,7 +7,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <PlatformTarget>x64</PlatformTarget>
     <NoWarn>$(NoWarn);CA1416</NoWarn>
-    <Version>0.6.4</Version>
+    <Version>0.6.5</Version>
     <AssemblyName>AudioRouter.Tray</AssemblyName>
     <RootNamespace>AudioRouter.Tray</RootNamespace>
     <ApplicationIcon>..\..\assets\AudioRouter.ico</ApplicationIcon>

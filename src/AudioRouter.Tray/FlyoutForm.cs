@@ -39,6 +39,9 @@ internal sealed class FlyoutForm : Form
 
     public bool WasRecentlyDeactivated => (DateTime.UtcNow - _lastDeactivate).TotalMilliseconds < 300;
 
+    /// <summary>用户点了面板右上角的 ×（只隐藏面板，程序继续驻留托盘）。</summary>
+    public event Action? CloseRequested;
+
     public FlyoutForm(EngineHost host, Icon icon)
     {
         _host = host;
@@ -192,7 +195,7 @@ internal sealed class FlyoutForm : Form
         _close.FlatAppearance.BorderSize = 0;
         _close.FlatAppearance.MouseOverBackColor = t.ButtonHover;
         _close.FlatAppearance.MouseDownBackColor = t.Button;
-        _close.Click += (_, _) => Hide();
+        _close.Click += (_, _) => { Hide(); CloseRequested?.Invoke(); };
         Controls.Add(_title);
         Controls.Add(_subtitle);
         Controls.Add(_close);
@@ -382,9 +385,10 @@ internal sealed class FlyoutForm : Form
         }
         else
         {
-            var pos = Cursor.Position;
-            anchor = new Rectangle(pos.X - 16, pos.Y - 16, 32, 32);
-            screen = Screen.FromPoint(pos);
+            // 没有可用的托盘图标矩形（如 Win11 把图标收进溢出区，Shell_NotifyIconGetRect 会失败）：
+            // 不要退回“鼠标位置”（双击 exe 时鼠标在资源管理器里，面板会跑到屏幕中间），而是贴工作区右下角。
+            screen = Screen.PrimaryScreen ?? Screen.FromPoint(Cursor.Position);
+            anchor = screen.WorkingArea;
         }
         var wa = screen.WorkingArea;
         int x = anchor.Right - width + (int)Math.Round(28 * _s);

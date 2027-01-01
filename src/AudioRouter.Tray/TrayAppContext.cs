@@ -28,6 +28,7 @@ internal sealed class TrayAppContext : ApplicationContext
     private readonly EventWaitHandle _showEvent;
     private RegisteredWaitHandle? _showWait;
     private volatile bool _exiting;
+    private bool _closeHintShown;
     private readonly string _currentVersion = typeof(TrayAppContext).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
 
     public TrayAppContext(bool showOnStart, Mutex singleMutex)
@@ -90,6 +91,7 @@ internal sealed class TrayAppContext : ApplicationContext
         AddIcon();
 
         _flyout = new FlyoutForm(_host, _icon);
+        _flyout.CloseRequested += OnFlyoutCloseRequested;
 
         // 再次启动 exe（单实例）：新实例 Set 这个命名事件 → 本实例弹出现有浮窗
         _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Program.ShowEventName);
@@ -470,12 +472,52 @@ internal sealed class TrayAppContext : ApplicationContext
             return;
         }
         if (_flyout.WasRecentlyDeactivated) return; // 托盘点击导致的失焦隐藏：视为关闭
-        ShowFlyout();
+        var r = GetIconRect();
+        if (r is Rectangle rr && LooksLikeTrayAnchor(rr)) _flyout.ShowAtTray(rr);
+        else ShowFlyout();
     }
 
     private void ShowFlyout()
     {
-        _flyout.ShowAtTray(GetIconRect());
+        // Win11 把托盘图标收进溢出区时 Shell_NotifyIconGetRect 会失败（hr=E_FAIL）：不能退回鼠标位置，
+        // 统一锚定到任务栏通知区域（TrayNotifyWnd）→ 面板贴着右下角、在任务栏上方弹出。
+        Rectangle? anchor = null;
+        try
+        {
+            if (TaskbarStrip.TryGetDock(out _, out var taskbar, out var tray, out _))
+                anchor = tray.Width > 0 && tray.Height > 0 ? tray : taskbar;
+        }
+        catch { }
+        _flyout.ShowAtTray(anchor);
+    }
+
+    /// <summary>托盘图标矩形是否可信（位于任务栏右端 / 其上方溢出弹窗区域）；隐藏/溢出时 Shell 可能给出无效或屏幕中间的矩形。</summary>
+    private static bool LooksLikeTrayAnchor(Rectangle r)
+    {
+        try
+        {
+            if (r.Width <= 0 || r.Height <= 0) return false;
+            if (!TaskbarStrip.TryGetDock(out _, out var taskbar, out _, out _)) return false;
+            if (!Screen.FromRectangle(r).Bounds.Contains(r)) return false;
+            int rightStart = taskbar.Left + (int)(taskbar.Width * 0.70);
+            var zone = new Rectangle(rightStart, taskbar.Top - taskbar.Height * 8, taskbar.Right - rightStart, taskbar.Height * 9);
+            return zone.Contains(r);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>点了面板右上角 ×：只是隐藏面板（进程继续驻留托盘）。首次提示一下，避免以为程序退出了。</summary>
+    private void OnFlyoutCloseRequested()
+    {
+        TrayLog.Write("Flyout closed by user (hidden, app still running)");
+        if (_closeHintShown) return;
+        _closeHintShown = true;
+        bool ok = ShowBalloon("AudioRouter 仍在后台运行",
+            "面板已隐藏，程序不会退出。再次双击 AudioRouter.Tray.exe 可重新打开面板；也可从任务栏右下角 ^ 的托盘图标打开。");
+        TrayLog.Write($"CloseHint sent ok={ok}");
     }
 
     /// <summary>另一个 AudioRouter.Tray.exe 启动后发出的“显示面板”信号（线程池线程回调）。</summary>
