@@ -18,6 +18,7 @@ Windows 轻量常驻后台的「按应用分配音频输出端点」工具。
 - ✅ v0.6.5 修复面板位置（始终锚定任务栏通知区域上方，不再跑到屏幕中间/鼠标处）；点 × 仅隐藏面板并在首次给出“仍在后台运行”提示——见 [浮窗定位与关闭行为修复记录.md](浮窗定位与关闭行为修复记录.md)
 - ✅ v0.6.6 面板点击别处不再自动隐藏（只由 × / Esc / 再次双击切换）；托盘图标注册失败时自动重试并给出诊断日志、失败提示；查明“托盘里没有图标”的原因：从受限目录（沙箱工作区）运行时 `Shell_NotifyIcon` 被拒 `err=5`——见 [面板常驻与托盘注册修复记录.md](面板常驻与托盘注册修复记录.md)
 - ✅ v0.6.7 任务栏挂件左键点一下打开、再点一下关闭（只隐藏面板，进程继续驻留后台）；托盘图标左键同样是开关切换——见 [任务栏挂件点击切换记录.md](任务栏挂件点击切换记录.md)
+- ✅ v0.6.8 修复状态显示滞后/误导：旧端点上残留的 Inactive 会话不再让应用被判成“待生效”；写入后立即重新枚举会话、引擎进入快速复查（350ms）；新增“已固定”状态（已固定但当前没有播放流，下次发声直接生效）；“待生效”只在确实还有正在播放的 Activity 流在其它端点时出现——见 [状态显示滞后修复记录.md](状态显示滞后修复记录.md)
 - ⏳ 后续（可选）：贴边迷你条、逐会话事件、中文安装向导、代码签名、虚拟音频设备（强制路由/多路输出/通道拆分）
 
 | 暗色主题 | 浅色主题 |
@@ -41,12 +42,12 @@ Windows 轻量常驻后台的「按应用分配音频输出端点」工具。
 **方式一：安装包（推荐）**
 
 ```text
-dist\installer\AudioRouter-Setup-0.6.7.exe
+dist\installer\AudioRouter-Setup-0.6.8.exe
 ```
 
 - 按当前用户安装到 `%LOCALAPPDATA%\Programs\AudioRouter`，不需要管理员权限。
 - 安装时默认勾选「开机自启动」（写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\AudioRouter`，命令带 `--autostart`，开机时只驻留托盘、不弹出面板）；可在安装向导里取消，或之后在托盘右键菜单里切换。
-- 静默安装：`AudioRouter-Setup-0.6.7.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS=""`（`/TASKS=""` 关闭自启任务）。
+- 静默安装：`AudioRouter-Setup-0.6.8.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS=""`（`/TASKS=""` 关闭自启任务）。
 - 卸载：Windows 设置 → 应用，或运行安装目录下的 `unins000.exe`。卸载会移除程序、开始菜单快捷方式和自启项；**用户规则/数据（`%LOCALAPPDATA%\AudioRouter`）默认保留**。
 
 **方式二：直接运行发布单文件**
@@ -70,7 +71,7 @@ dist\win-x64\AudioRouter.Tray.exe --silent
 dotnet build '05-项目\AudioRouter\AudioRouter.sln' -c Release
 # 自包含单文件发布（约 68 MB）→ dist\win-x64\AudioRouter.Tray.exe
 05-项目\AudioRouter\scripts\publish.ps1
-# 编译 Inno Setup 安装包（需要 ISCC.exe）→ dist\installer\AudioRouter-Setup-0.6.7.exe
+# 编译 Inno Setup 安装包（需要 ISCC.exe）→ dist\installer\AudioRouter-Setup-0.6.8.exe
 & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' '05-项目\AudioRouter\installer\AudioRouter.iss'
 ```
 
@@ -98,7 +99,7 @@ dotnet build '05-项目\AudioRouter\AudioRouter.sln' -c Release
 ├─ AudioRouter.sln
 ├─ docs\                         界面截图与图标预览（app-icon-preview.png）
 ├─ assets\                       应用图标：AudioRouter.ico（多尺寸）、AudioRouter-256.png / -48.png
-├─ dist\                         发布产物（win-x64\AudioRouter.Tray.exe、installer\AudioRouter-Setup-0.6.7.exe）
+├─ dist\                         发布产物（win-x64\AudioRouter.Tray.exe、installer\AudioRouter-Setup-0.6.8.exe）
 ├─ scripts\make-icon.ps1         生成多尺寸应用图标（ICO/PNG/预览表）
 ├─ scripts\publish.ps1           自包含单文件发布脚本（发布时移除未使用的 WPF 原生库，避免 %TEMP% 自解压）
 ├─ scripts\release.ps1           发布：构建 + 代码签名 + 安装包 + dist\latest.json（含 sha256/size/URL）
@@ -173,13 +174,14 @@ $cli = '05-项目\AudioRouter\src\AudioRouter.Cli\bin\Release\net8.0\AudioRouter
 | `unmanaged` | 无规则，跟随系统默认 |
 | `idle` | 有规则，但当前没有该应用的音频会话（无法写入/校验，规则已保存） |
 | `unapplied` | 只读 `status` 时：规则有、尚未写入该进程（`reconcile`/daemon 后变 `pending` 或 `active`） |
-| `pending` | 已固定且回读一致，但当前活跃音频流仍在旧端点；**重启应用或重开音频后生效** |
-| `active` | 音频流正在目标端点 |
+| `pending` | 已固定且回读一致，但**当前正在播放（Active）的音频流仍在其它端点**；Windows 不迁移正在播放的流，重开音频或重启应用后会切到目标端点 |
+| `pinned` | 已固定且回读一致，当前没有正在播放的流（只剩旧端点上的 Inactive 残留或会话在目标端点但未播放）；**下次发声直接生效，无需重启** |
+| `active` | 正在播放的音频流就在目标端点 |
 | `denied` | 目标进程以管理员/高权限运行，系统拒绝路由（`E_ACCESSDENIED`） |
 | `endpoint_missing` | 目标端点不在活跃列表（id 不匹配且名称找不到/不唯一）；不写系统，设备回来自动恢复 |
 | `error` | 其他错误（会话消失、写入/回读失败、策略接口不可用等） |
 
-聚合优先级：`denied > error > unapplied > (全部 active → active) > pending`。
+聚合优先级（v0.6.8 起）：`denied > error > unapplied > pending（仍有 Active 流在其它端点）> active（有流已在目标端点）> pinned（只剩非活动残留/无播放）`。切换后旧端点上的旧会话会以 Inactive 状态残留一段时间，不再被误判为“待生效”。
 
 ## 关键行为（M0 实测结论）
 

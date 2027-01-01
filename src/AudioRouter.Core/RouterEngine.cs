@@ -84,6 +84,15 @@ public sealed class RouterEngine : IDisposable
 
     public ReconcileReport Reconcile(RuleSet rules, bool apply)
     {
+        // 写入后立即用最新会话快照再评估一次：避免界面在“写入成功 → 会话已切换”的间隙里显示过时的“待生效”
+        var report = ReconcileCore(rules, apply, out bool appliedAny);
+        if (apply && appliedAny) report = ReconcileCore(rules, apply, out _);
+        return report;
+    }
+
+    private ReconcileReport ReconcileCore(RuleSet rules, bool apply, out bool appliedAny)
+    {
+        appliedAny = false;
         var report = new ReconcileReport
         {
             GeneratedAt = DateTimeOffset.Now.ToString("o"),
@@ -129,7 +138,7 @@ public sealed class RouterEngine : IDisposable
             var first = list[0];
             var rule = AppIdentity.FindRule(rules, first, out string? ruleKey);
             if (rule != null && ruleKey != null) usedRuleKeys.Add(ruleKey);
-            report.Apps.Add(EvaluateApp(key, first, rule, ruleKey, list, endpoints, apply));
+            report.Apps.Add(EvaluateApp(key, first, rule, ruleKey, list, endpoints, apply, ref appliedAny));
         }
 
         foreach (var (ruleKey, rule) in rules.Apps)
@@ -175,7 +184,7 @@ public sealed class RouterEngine : IDisposable
         return report;
     }
 
-    private AppStatus EvaluateApp(string key, SessionInfo first, AppRule? rule, string? ruleKey, List<SessionInfo> list, List<EndpointInfo> eps, bool apply)
+    private AppStatus EvaluateApp(string key, SessionInfo first, AppRule? rule, string? ruleKey, List<SessionInfo> list, List<EndpointInfo> eps, bool apply, ref bool appliedAny)
     {
         var app = new AppStatus
         {
@@ -244,6 +253,7 @@ public sealed class RouterEngine : IDisposable
                 if (!setCache.TryGetValue(s.Pid, out var result))
                 {
                     result = ApplyPin(_policy, (uint)s.Pid, packed);
+                    appliedAny = true;
                     setCache[s.Pid] = result;
                 }
                 if (!result.ok)
@@ -265,20 +275,32 @@ public sealed class RouterEngine : IDisposable
                 ss.State = apply ? "error" : "unapplied";
                 ss.Detail = apply ? "写入后回读不一致" : $"规则已保存，尚未写入该进程；当前流在 {s.EndpointName}";
             }
-            else if (liveOnTarget)
-            {
-                ss.State = "active";
-            }
             else
             {
-                ss.State = "pending";
-                ss.Detail = $"已固定到目标端点，但当前音频流仍在 {s.EndpointName}；重启应用或重开音频后生效";
+                ss.State = ClassifyMatchedSession(liveOnTarget, s.State);
+                if (ss.State == "pending")
+                    ss.Detail = $"已固定到目标端点，但当前正在播放的音频流仍在 {s.EndpointName}；重开音频或重启应用后会切到目标端点";
+                else if (ss.State == "stale")
+                    ss.Detail = "旧端点上的非活动会话（已固定到目标端点；无需重启，下次发声直接生效）";
             }
             app.Sessions.Add(ss);
         }
 
         Aggregate(app);
         return app;
+    }
+
+    /// <summary>
+    /// 持久化路由已写入（回读一致）时的会话状态判定：
+    /// - 会话就在目标端点 → active；
+    /// - 会话在别的端点且**正在播放**（Active）→ pending（Windows 不会迁移正在播放的流）；
+    /// - 会话在别的端点但已非活动（Inactive 等，切换后的旧会话残留）→ stale，不算“待生效”。
+    /// </summary>
+    internal static string ClassifyMatchedSession(bool liveOnTarget, string sessionState)
+    {
+        if (liveOnTarget) return "active";
+        if (string.Equals(sessionState, "Active", StringComparison.OrdinalIgnoreCase)) return "pending";
+        return "stale";
     }
 
     private static SessionStatus NewSession(SessionInfo s, string state = "") => new()
@@ -313,15 +335,25 @@ public sealed class RouterEngine : IDisposable
             app.State = "unapplied";
             app.Detail = "规则已保存，尚未写入该进程（运行 reconcile 或启动 daemon）";
         }
-        else if (states.All(s => s == "active"))
+        else if (states.Contains("pending"))
+        {
+            app.State = "pending";
+            app.Detail = "已固定到目标端点；当前仍有正在播放的音频流在其它端点，重开音频或重启应用后会切到目标端点";
+        }
+        else if (states.Contains("active"))
         {
             app.State = "active";
             app.Detail = null;
         }
+        else if (states.Contains("stale"))
+        {
+            app.State = "pinned";
+            app.Detail = "已固定到目标端点；无需重启应用或重开音频，下次发声将直接生效";
+        }
         else
         {
             app.State = "pending";
-            app.Detail = "已固定到目标端点；当前音频流需重启应用或重开音频后切换";
+            app.Detail = "已固定到目标端点；等待目标路由生效";
         }
     }
 

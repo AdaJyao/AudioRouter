@@ -714,8 +714,9 @@ internal sealed class TrayAppContext : ApplicationContext
             $"开机自启：{autostart}\n" +
             $"自动更新检查：{autoUpdate}\n\n" +
             "状态说明：\n" +
-            "  生效中 = 应用音频流正在目标端点\n" +
-            "  待生效 = 已固定，重启应用或重开音频后生效\n" +
+            "  生效中 = 正在播放的音频流就在目标端点\n" +
+            "  已固定 = 已固定到目标端点，当前没有正在播放的流；下次发声直接生效，无需重启\n" +
+            "  待生效 = 当前仍有正在播放的音频流在其它端点；重开音频或重启应用后会切到目标端点\n" +
             "  高权限 = 以管理员运行的应用无法分配\n" +
             "  端点缺失 = 目标设备当前不可用，插回后自动恢复\n\n" +
             $"GitHub：https://github.com/AdaJyao/AudioRouter";

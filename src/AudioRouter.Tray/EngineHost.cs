@@ -58,6 +58,7 @@ internal sealed class EngineHost : IDisposable
         RuleSet? lastRules = null;
         while (!_stop.IsSet)
         {
+            int waitMs = eventsActive ? 2000 : 1000;
             try
             {
                 watcher?.SyncEndpoints();
@@ -71,13 +72,15 @@ internal sealed class EngineHost : IDisposable
                     try { RulesStore.WriteJsonAtomic(RulesStore.StatusPath, report); } catch { }
                     lock (_gate) _latest = report;
                     lastRules = rules;
+                    // 有待生效/待写入的应用时更快复查（350ms），让状态切换及时显示，不等 2s 兜底轮询
+                    if (report.Apps.Any(a => a.State == "pending" || a.State == "unapplied")) waitMs = 350;
                 }
             }
             catch
             {
                 // 单轮失败不影响常驻，下一轮重试
             }
-            try { _wake.Wait(eventsActive ? 2000 : 1000); } catch { break; }
+            try { _wake.Wait(waitMs); } catch { break; }
             _wake.Reset();
         }
 

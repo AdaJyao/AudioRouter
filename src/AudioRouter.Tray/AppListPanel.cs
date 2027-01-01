@@ -400,6 +400,7 @@ internal sealed class AppListPanel : Control
     private (string label, Color fg, Color soft) StateStyle(string state) => state switch
     {
         "active" => ("生效中", _t.Green, _t.GreenSoft),
+        "pinned" => ("已固定", _t.Blue, _t.BlueSoft),
         "pending" => ("待生效", _t.Amber, _t.AmberSoft),
         "denied" => ("高权限", _t.Red, _t.RedSoft),
         "endpoint_missing" => ("端点缺失", _t.Red, _t.RedSoft),
@@ -413,7 +414,8 @@ internal sealed class AppListPanel : Control
 
     private static string? HintFor(AppRow row) => row.State switch
     {
-        "pending" => "已固定；重启该应用或重开音频后生效",
+        "pending" => "已固定；当前播放流仍在其它端点，重开音频或重启应用后切换",
+        "pinned" => "已固定到目标端点；无需重启，下次发声直接生效",
         "denied" => "以管理员身份运行，无法分配",
         "endpoint_missing" => "目标端点不可用；插回设备后自动恢复",
         "error" => string.IsNullOrEmpty(row.Detail) ? "写入或回读失败" : row.Detail,
