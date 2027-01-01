@@ -125,9 +125,9 @@ internal sealed class FlyoutForm : Form
     {
         base.OnDeactivate(e);
         UiLog($"Deactivate menuOpen={_menuOpen} appClosing={_appClosing}");
-        if (_appClosing || _menuOpen) return;
+        // 面板像普通窗口一样：点到别处不自动隐藏（只记录时间用于托盘图标切换判断）。
+        // 关闭方式：右上角 ×、Esc、再次点托盘图标/再次启动 exe（用 x 会隐藏并提示仍在后台运行）。
         _lastDeactivate = DateTime.UtcNow;
-        Hide();
     }
 
     protected override void OnKeyDown(KeyEventArgs e)
@@ -237,13 +237,7 @@ internal sealed class FlyoutForm : Form
                     return;
                 }
                 if (!Visible) return;
-                if (!_menuOpen && !Bounds.Contains(Cursor.Position))
-                {
-                    UiLog("DeviceMenu settle: dismissed outside, hide");
-                    _lastDeactivate = DateTime.UtcNow;
-                    Hide();
-                    return;
-                }
+                // 点到面板外导致端点下拉菜单收起时：只收起菜单，不隐藏面板（面板只在 × / Esc 时隐藏）
                 RefreshFromHost();
             };
             settle.Start();

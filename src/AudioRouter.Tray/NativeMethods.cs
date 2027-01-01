@@ -59,7 +59,7 @@ internal static class NativeMethods
         public int Bottom;
     }
 
-    [DllImport("shell32.dll", EntryPoint = "Shell_NotifyIconW", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    [DllImport("shell32.dll", EntryPoint = "Shell_NotifyIconW", ExactSpelling = true, CharSet = CharSet.Unicode, SetLastError = true)]
     internal static extern bool Shell_NotifyIconW(uint dwMessage, ref NOTIFYICONDATAW lpData);
 
     [DllImport("shell32.dll", EntryPoint = "Shell_NotifyIconGetRect", ExactSpelling = true)]
@@ -70,4 +70,7 @@ internal static class NativeMethods
 
     [DllImport("user32.dll", EntryPoint = "DestroyIcon", ExactSpelling = true)]
     internal static extern bool DestroyIcon(IntPtr hIcon);
+
+    [DllImport("user32.dll", EntryPoint = "IsWindow", ExactSpelling = true)]
+    internal static extern bool IsWindow(IntPtr hWnd);
 }

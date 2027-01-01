@@ -29,6 +29,8 @@ internal sealed class TrayAppContext : ApplicationContext
     private RegisteredWaitHandle? _showWait;
     private volatile bool _exiting;
     private bool _closeHintShown;
+    private System.Windows.Forms.Timer? _iconRetryTimer;
+    private int _iconAddRetries;
     private readonly string _currentVersion = typeof(TrayAppContext).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
 
     public TrayAppContext(bool showOnStart, Mutex singleMutex)
@@ -89,6 +91,7 @@ internal sealed class TrayAppContext : ApplicationContext
 
         _ = _trayHost.Handle; // ensure the hidden host window exists
         AddIcon();
+        if (!_iconAdded) StartIconRetry(); // Explorer/托盘尚未就绪或被受限环境拒绝：稍后重试并最终提示
 
         _flyout = new FlyoutForm(_host, _icon);
         _flyout.CloseRequested += OnFlyoutCloseRequested;
@@ -425,13 +428,54 @@ internal sealed class TrayAppContext : ApplicationContext
             szInfoTitle = "",
         };
         _iconAdded = NativeMethods.Shell_NotifyIconW(NativeMethods.NIM_ADD, ref data);
-        if (!_iconAdded) _iconAdded = NativeMethods.Shell_NotifyIconW(NativeMethods.NIM_ADD, ref data);
+        int err = Marshal.GetLastWin32Error();
+        if (!_iconAdded) { _iconAdded = NativeMethods.Shell_NotifyIconW(NativeMethods.NIM_ADD, ref data); err = Marshal.GetLastWin32Error(); }
+        TrayLog.Write($"tray: AddIcon ok={_iconAdded} err={err} hwnd=0x{_trayHost.Handle.ToInt64():X} icon=0x{_icon.Handle.ToInt64():X} iconSize={_icon.Size.Width} cbSize={data.cbSize} flags=0x{data.uFlags:X} msg=0x{data.uCallbackMessage:X} isWindow={NativeMethods.IsWindow(_trayHost.Handle)}");
     }
 
     private void ReaddIcon()
     {
         _iconAdded = false;
         AddIcon();
+        if (!_iconAdded) StartIconRetry();
+        TrayLog.Write($"tray: ReaddIcon ok={_iconAdded} (TaskbarCreated)");
+    }
+
+    /// <summary>托盘图标注册失败（如登录初期 Explorer 未就绪、或从受限目录/沙箱启动被拒绝）：每 700ms 重试，共 6 次；仍失败给一次性提示。</summary>
+    private void StartIconRetry()
+    {
+        if (_iconRetryTimer != null) return;
+        _iconRetryTimer = new System.Windows.Forms.Timer { Interval = 700 };
+        _iconRetryTimer.Tick += (_, _) =>
+        {
+            if (_iconAdded || _iconRetryTimer == null) { StopIconRetry(); return; }
+            if (++_iconAddRetries >= 6)
+            {
+                StopIconRetry();
+                TrayLog.Write("tray: AddIcon failed after retries — showing hint");
+                try
+                {
+                    MessageBox.Show(
+                        "托盘图标注册失败（可能被受限运行环境或安全软件拦截）。\n\n" +
+                        "程序仍在运行，但关闭面板后不会出现托盘图标。建议：\n" +
+                        "1) 把 AudioRouter.Tray.exe 复制到桌面/下载等普通文件夹，或用安装包安装后再运行——不要直接在受限目录（如工作区/沙箱目录）里启动；\n" +
+                        "2) 重启资源管理器（任务管理器 → Windows 资源管理器 → 重新启动）后再次运行。",
+                        "AudioRouter", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+                catch { }
+                return;
+            }
+            TrayLog.Write($"tray: AddIcon retry {_iconAddRetries}");
+            AddIcon();
+            if (_iconAdded) StopIconRetry();
+        };
+        _iconRetryTimer.Start();
+    }
+
+    private void StopIconRetry()
+    {
+        try { _iconRetryTimer?.Stop(); _iconRetryTimer?.Dispose(); } catch { }
+        _iconRetryTimer = null;
     }
 
     private void RemoveIcon()

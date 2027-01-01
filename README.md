@@ -16,6 +16,7 @@ Windows 轻量常驻后台的「按应用分配音频输出端点」工具。
 - ✅ v0.6.3 修复单文件打不开（不再依赖 `%TEMP%\.net` 自解压，`EnableVisualStyles` 失败可降级）、设计多尺寸应用图标（exe/托盘/浮窗/安装包）——见 [单文件启动修复与应用图标记录.md](单文件启动修复与应用图标记录.md)
 - ✅ v0.6.4 修复双击后“看不出打开”：默认启动弹出面板，已在运行时再次启动会唤醒已有实例弹出面板；开机自启改用 `--autostart` 静默驻留——见 [双击启动无窗口修复记录.md](双击启动无窗口修复记录.md)
 - ✅ v0.6.5 修复面板位置（始终锚定任务栏通知区域上方，不再跑到屏幕中间/鼠标处）；点 × 仅隐藏面板并在首次给出“仍在后台运行”提示——见 [浮窗定位与关闭行为修复记录.md](浮窗定位与关闭行为修复记录.md)
+- ✅ v0.6.6 面板点击别处不再自动隐藏（只由 × / Esc / 再次双击切换）；托盘图标注册失败时自动重试并给出诊断日志、失败提示；查明“托盘里没有图标”的原因：从受限目录（沙箱工作区）运行时 `Shell_NotifyIcon` 被拒 `err=5`——见 [面板常驻与托盘注册修复记录.md](面板常驻与托盘注册修复记录.md)
 - ⏳ 后续（可选）：贴边迷你条、逐会话事件、中文安装向导、代码签名、虚拟音频设备（强制路由/多路输出/通道拆分）
 
 | 暗色主题 | 浅色主题 |
@@ -39,12 +40,12 @@ Windows 轻量常驻后台的「按应用分配音频输出端点」工具。
 **方式一：安装包（推荐）**
 
 ```text
-dist\installer\AudioRouter-Setup-0.6.5.exe
+dist\installer\AudioRouter-Setup-0.6.6.exe
 ```
 
 - 按当前用户安装到 `%LOCALAPPDATA%\Programs\AudioRouter`，不需要管理员权限。
 - 安装时默认勾选「开机自启动」（写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\AudioRouter`，命令带 `--autostart`，开机时只驻留托盘、不弹出面板）；可在安装向导里取消，或之后在托盘右键菜单里切换。
-- 静默安装：`AudioRouter-Setup-0.6.5.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS=""`（`/TASKS=""` 关闭自启任务）。
+- 静默安装：`AudioRouter-Setup-0.6.6.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS=""`（`/TASKS=""` 关闭自启任务）。
 - 卸载：Windows 设置 → 应用，或运行安装目录下的 `unins000.exe`。卸载会移除程序、开始菜单快捷方式和自启项；**用户规则/数据（`%LOCALAPPDATA%\AudioRouter`）默认保留**。
 
 **方式二：直接运行发布单文件**
@@ -56,6 +57,8 @@ dist\win-x64\AudioRouter.Tray.exe
 dist\win-x64\AudioRouter.Tray.exe --silent
 ```
 
+> **重要（便携版运行位置）**：不要直接在受限目录（例如 DeepSeek Harness 会话的工作区目录 `…\AudioRouter\dist\win-x64\`、沙箱目录）里运行 exe——这类环境会拒绝 `Shell_NotifyIcon`（`AddIcon ok=False err=5`，表现为**托盘里没有图标**）并且数据目录不可写。请把 `AudioRouter.Tray.exe` 复制到桌面/下载等普通文件夹再双击运行，或用安装包安装到 `%LOCALAPPDATA%\Programs\AudioRouter` 后运行。v0.6.6 起若托盘注册失败会重试并在约 4 秒后弹出提示。
+>
 > 已经有一个实例在运行时，再次运行 `AudioRouter.Tray.exe`（即再次双击）会直接弹出**现有实例**的面板，不会重复启动。`--show` 仍然兼容（与默认相同）。
 >
 > 面板固定在**任务栏通知区域（右下角）上方**弹出——即使 Win11 把托盘图标收进溢出区看不到图标，也不再跑到屏幕中间或鼠标所在位置。点面板右上角的 × 只是**隐藏面板**，程序继续驻留托盘（第一次会弹出气泡提示“仍在后台运行”）；再次双击 `AudioRouter.Tray.exe` 或点托盘图标即可重新打开。
@@ -66,7 +69,7 @@ dist\win-x64\AudioRouter.Tray.exe --silent
 dotnet build '05-项目\AudioRouter\AudioRouter.sln' -c Release
 # 自包含单文件发布（约 68 MB）→ dist\win-x64\AudioRouter.Tray.exe
 05-项目\AudioRouter\scripts\publish.ps1
-# 编译 Inno Setup 安装包（需要 ISCC.exe）→ dist\installer\AudioRouter-Setup-0.6.5.exe
+# 编译 Inno Setup 安装包（需要 ISCC.exe）→ dist\installer\AudioRouter-Setup-0.6.6.exe
 & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' '05-项目\AudioRouter\installer\AudioRouter.iss'
 ```
 
@@ -76,7 +79,8 @@ dotnet build '05-项目\AudioRouter\AudioRouter.sln' -c Release
 
 - **托盘图标**：左键切换浮窗；右键菜单：打开面板 / 开机自启（当前用户，勾选态）/ 如何显示任务栏图标… / 打开数据目录 / 关于 AudioRouter… / 退出。再次运行 `AudioRouter.Tray.exe`（如再次双击）也会弹出已有实例的面板。
 - **浮窗定位**（v0.6.5）：无参数启动 / 二次启动唤醒 / 任务栏挂件点击 / 托盘菜单打开始终锚定任务栏通知区域，面板出现在屏幕右下角、任务栏上方（托盘图标在溢出区导致 `Shell_NotifyIconGetRect` 失败时不再退回鼠标位置）；直接从托盘图标（含溢出弹窗里的图标）左键打开时仍优先贴着该图标。
-- **关闭浮窗**：点右上角 × 或按 Esc / 点面板外只隐藏面板，**程序继续驻留托盘**，不会退出；点 × 隐藏后首次会弹气泡提示“AudioRouter 仍在后台运行”，并说明再次双击 exe 或从托盘图标可重新打开。
+- **关闭浮窗**：点右上角 × 或按 Esc 只隐藏面板，**程序继续驻留托盘**，不会退出；点 × 隐藏后首次会弹气泡提示“AudioRouter 仍在后台运行”，并说明再次双击 exe 或从托盘图标可重新打开。**点击面板以外的其他地方不会再自动隐藏面板**（v0.6.6 起面板像普通窗口一样保持打开，直到 × / Esc / 再次双击 exe 切换 / 退出程序）。
+- **托盘图标注册**（v0.6.6）：启动时 `Shell_NotifyIcon` 若失败会每 700ms 重试共 6 次并写 `ui.log`（`tray: AddIcon ok=… err=…`）；仍失败则弹一次提示，说明可能是受限运行环境/安全软件拦截，并建议把 exe 复制到普通文件夹或安装后再运行。
 - **Win11 托盘溢出区**：新托盘图标默认可能被收进「其他系统托盘图标」。首次启动会弹一次气泡提示（`settings.json` 记录 `hintShown`）；之后可随时用右键菜单「如何显示任务栏图标…」查看步骤或打开任务栏设置。
 - **浮窗**（卡片式）：每个应用一张圆角卡片 —— 应用图标 + 名称 + 状态胶囊；**端点选择器**（点开选择目标端点，或「跟随系统默认」）；**清除**（删除规则并取消固定）；**静音图标按钮**（矢量喇叭/静音叉）；**音量滑块** + 百分比；**峰值条**；需要时的状态提示行。失焦 / Esc / 右上角 × 自动隐藏。
 - **主题跟随系统**：按 `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme` 自动选择明/暗配色；系统切换主题时浮窗、设备菜单、托盘菜单实时重涂（监听 `WM_SETTINGCHANGE`）。测试/截图可用环境变量 `AUDIOROUTER_THEME=light|dark` 强制主题。
@@ -93,7 +97,7 @@ dotnet build '05-项目\AudioRouter\AudioRouter.sln' -c Release
 ├─ AudioRouter.sln
 ├─ docs\                         界面截图与图标预览（app-icon-preview.png）
 ├─ assets\                       应用图标：AudioRouter.ico（多尺寸）、AudioRouter-256.png / -48.png
-├─ dist\                         发布产物（win-x64\AudioRouter.Tray.exe、installer\AudioRouter-Setup-0.6.5.exe）
+├─ dist\                         发布产物（win-x64\AudioRouter.Tray.exe、installer\AudioRouter-Setup-0.6.6.exe）
 ├─ scripts\make-icon.ps1         生成多尺寸应用图标（ICO/PNG/预览表）
 ├─ scripts\publish.ps1           自包含单文件发布脚本（发布时移除未使用的 WPF 原生库，避免 %TEMP% 自解压）
 ├─ scripts\release.ps1           发布：构建 + 代码签名 + 安装包 + dist\latest.json（含 sha256/size/URL）
@@ -208,7 +212,7 @@ $cli = '05-项目\AudioRouter\src\AudioRouter.Cli\bin\Release\net8.0\AudioRouter
 - 自动检查只提醒不自动安装；旧版（≤0.4.x）没有更新功能，需手动安装一次 0.5.0+，之后可应用内更新（0.6.0 起自带任务栏挂件与代码签名）。
 - 托盘右键菜单各项（关于/打开数据目录/如何显示/自启切换）未逐项自动点击验证（菜单窗口出现已验证；自启逻辑通过 CLI 与注册表验证）。
 - daemon 默认轮询间隔可调（事件生效时至少 2s 兜底）。
-- 会话沙箱下直接运行工作区路径 exe 时，写 `%TEMP%` 可能被拒绝（环境机制）；v0.6.3 起单文件启动不再需要写 `%TEMP%`（实测工作区路径直接启动可正常常驻并显示浮窗）。其余涉及安装器/写盘的功能测试仍建议复制到 TEMP 下执行。
+- 会话沙箱下直接运行工作区路径 exe 时，写 `%TEMP%`、写 HKCU 注册表、`Shell_NotifyIcon` 等可能被拒绝（环境机制，实测从工作区路径启动 `AddIcon ok=False err=5`，把同一 exe 复制到 TEMP 启动则 `ok=True`）；v0.6.3 起单文件启动不再需要写 `%TEMP%`，但**托盘图标与数据目录写入仍需要普通用户环境**。请把便携 exe 放到桌面/下载等普通文件夹或使用安装包，再运行。
 - 若已有实例是 **≤0.6.3 的旧版本**（未实现“再次启动唤醒面板”的命名事件），新版本再次双击时等约 2.5 秒仍找不到事件后会静默退出，此时请先退出旧实例或重启后再试（应用内更新重启后即为新版本）。开机自启的旧 Run 条目（无 `--autostart`）会在新版本首次启动时自动补上参数（仅限指向当前 exe 的条目）。
 
 ## 路线图
