@@ -1,0 +1,188 @@
+# AudioRouter
+
+> GitHub 仓库：<https://github.com/AdaJyao/AudioRouter> · 最新版本与更新包见 [Releases](https://github.com/AdaJyao/AudioRouter/releases)
+
+Windows 轻量常驻后台的「按应用分配音频输出端点」工具。
+
+当前进度：
+
+- ✅ M0 技术验证（未公开接口、权限、生效时机）——见 [M0-验证记录.md](M0-验证记录.md)
+- ✅ M1 核心库 + 协调引擎 + daemon + CLI——见 [M1-验证记录.md](M1-验证记录.md)
+- ✅ M2 托盘图标 + 浮窗——见 [M2-验证记录.md](M2-验证记录.md)
+- ✅ M3 自启/托盘菜单/首次提示、事件驱动唤醒、自包含发布与 Inno 安装包——见 [M3-验证记录.md](M3-验证记录.md)
+- ✅ UI 重设计（卡片式布局、明/暗双主题并跟随系统，v0.4.0 起）——见 [UI-重设计记录.md](UI-重设计记录.md)
+- ✅ v0.5.0 内置更新（检查更新 / 自动检查 / 下载校验 / 自替换重启）并发布到 GitHub Releases——见 [更新功能与发布记录.md](更新功能与发布记录.md)
+- ⏳ 后续（可选）：贴边迷你条、逐会话事件、中文安装向导、代码签名、虚拟音频设备（强制路由/多路输出/通道拆分）
+
+| 暗色主题 | 浅色主题 |
+|---|---|
+| ![暗色](docs/ui-dark.png) | ![浅色](docs/ui-light.png) |
+
+（旧版界面截图：docs/m2-flyout-pending.png / m2-flyout-active.png）
+
+## 快速开始
+
+**方式一：安装包（推荐）**
+
+```text
+dist\installer\AudioRouter-Setup-0.5.0.exe
+```
+
+- 按当前用户安装到 `%LOCALAPPDATA%\Programs\AudioRouter`，不需要管理员权限。
+- 安装时默认勾选「开机自启动」（写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\AudioRouter`）；可在安装向导里取消，或之后在托盘右键菜单里切换。
+- 静默安装：`AudioRouter-Setup-0.5.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS=""`（`/TASKS=""` 关闭自启任务）。
+- 卸载：Windows 设置 → 应用，或运行安装目录下的 `unins000.exe`。卸载会移除程序、开始菜单快捷方式和自启项；**用户规则/数据（`%LOCALAPPDATA%\AudioRouter`）默认保留**。
+
+**方式二：直接运行发布单文件**
+
+```powershell
+dist\win-x64\AudioRouter.Tray.exe
+# 首次想直接看面板：加 --show 启动即弹出浮窗
+dist\win-x64\AudioRouter.Tray.exe --show
+```
+
+**方式三：从源码构建**
+
+```powershell
+dotnet build '05-项目\AudioRouter\AudioRouter.sln' -c Release
+# 自包含单文件发布（约 68 MB）→ dist\win-x64\AudioRouter.Tray.exe
+05-项目\AudioRouter\scripts\publish.ps1
+# 编译 Inno Setup 安装包（需要 ISCC.exe）→ dist\installer\AudioRouter-Setup-0.5.0.exe
+& 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' '05-项目\AudioRouter\installer\AudioRouter.iss'
+```
+
+## 使用
+
+> **启动不会弹控制台（cmd）窗口**：`AudioRouter.Tray.exe` 是 GUI 子系统程序（WinExe）。双击 exe、安装包创建的开始菜单快捷方式、安装时勾选的开机自启、托盘菜单里的「开机自启」都是直接启动它，不经过 cmd。请**不要**用 `.cmd/.bat` 包一层启动（cmd 窗口会一直挂着）；`AudioRouter.Cli.exe` 是命令行调试工具（控制台程序），只在终端里使用。`autostart` 会检查 PE 子系统，拒绝把 `dotnet.exe`、CLI 等控制台程序写进开机自启。
+
+- **托盘图标**：左键切换浮窗；右键菜单：打开面板 / 开机自启（当前用户，勾选态）/ 如何显示任务栏图标… / 打开数据目录 / 关于 AudioRouter… / 退出。
+- **Win11 托盘溢出区**：新托盘图标默认可能被收进「其他系统托盘图标」。首次启动会弹一次气泡提示（`settings.json` 记录 `hintShown`）；之后可随时用右键菜单「如何显示任务栏图标…」查看步骤或打开任务栏设置。
+- **浮窗**（卡片式）：每个应用一张圆角卡片 —— 应用图标 + 名称 + 状态胶囊；**端点选择器**（点开选择目标端点，或「跟随系统默认」）；**清除**（删除规则并取消固定）；**静音图标按钮**（矢量喇叭/静音叉）；**音量滑块** + 百分比；**峰值条**；需要时的状态提示行。失焦 / Esc / 右上角 × 自动隐藏。
+- **主题跟随系统**：按 `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme` 自动选择明/暗配色；系统切换主题时浮窗、设备菜单、托盘菜单实时重涂（监听 `WM_SETTINGCHANGE`）。测试/截图可用环境变量 `AUDIOROUTER_THEME=light|dark` 强制主题。
+- **更新**：右键托盘 →「检查更新…」。应用从 GitHub Releases 的最新 `latest.json` 清单比较版本；有新版时弹出说明并确认 → 显示下载进度窗口 → 下载完成后校验 SHA-256 与 PE 子系统 → 自替换 `AudioRouter.Tray.exe` 并自动重启（无需管理员、不弹 cmd）。「自动检查更新」默认开启：启动约 9 秒后检查一次、每 24 小时最多一次，发现新版仅弹托盘气泡提醒（不会自动安装）；可在右键菜单切换开关。
+- 浮窗可见时每 350ms 主动刷新快照（峰值条、状态）；隐藏时由事件唤醒 + 兜底轮询。
+
+## 目录结构
+
+```
+05-项目\AudioRouter\
+├─ README.md
+├─ M0-验证记录.md / M1-验证记录.md / M2-验证记录.md / M3-验证记录.md
+├─ AudioRouter.sln
+├─ docs\                         界面截图
+├─ dist\                         发布产物（win-x64\AudioRouter.Tray.exe、installer\AudioRouter-Setup-0.5.0.exe）
+├─ scripts\publish.ps1           自包含单文件发布脚本
+├─ scripts\release.ps1           发布：构建 + 安装包 + dist\latest.json（含 sha256/size/URL）
+├─ installer\AudioRouter.iss     Inno Setup 6 安装脚本（按当前用户）
+├─ M0-Spike\                     M0 验证用控制台程序（保留用于复现/试验）
+├─ src\
+│  ├─ AudioRouter.Core\          核心库
+│  │   ├─ Interop.cs             COM 接口、PROPVARIANT、WinRT P/Invoke
+│  │   ├─ CoreAudio.cs           端点/会话枚举、mix format、进程信息、会话音量/静音
+│  │   ├─ PolicyConfig.cs        未公开工厂、IID 选择、槽位调用、设备 id 打包
+│  │   ├─ AppIdentity.cs         应用身份键（exe: 路径 / proc: 名字）与匹配
+│  │   ├─ Rules.cs               规则模型、rules.json 原子读写、数据目录
+│  │   ├─ RuleActions.cs         Assign / Unassign（托盘与 CLI 共用的写操作）
+│  │   ├─ RouterEngine.cs        协调引擎、状态机、状态报告模型
+│  │   ├─ AudioEventWatcher.cs   IMMNotificationClient + IAudioSessionNotification 事件唤醒
+│  │   ├─ Settings.cs            设置存储（settings.json）与开机自启（HKCU Run）
+│  │   ├─ UpdateService.cs       更新清单拉取、版本比较、下载、SHA-256 / PE 校验
+│  │   └─ Elevation.cs           提权检测
+│  ├─ AudioRouter.Cli\           命令行 + 无界面 daemon
+│  └─ AudioRouter.Tray\          托盘 + 浮窗 + 内嵌引擎宿主（WinForms；Theme.cs 明/暗主题，AppListPanel 卡片列表，UpdateProgressForm 更新进度）
+└─ .ref\src\winappaudiorouter\   参考实现源码副本（MIT）
+```
+
+## 架构要点
+
+- **Tray 即引擎**：托盘进程先抢命名互斥体 `Local\AudioRouter.Daemon`，抢到则自带后台引擎线程；若 CLI daemon 已在运行（未抢到），托盘只作为 UI 读取 `status.json`。所有 COM 调用都在引擎线程完成，UI 只读不可变报告快照。
+- **事件驱动**：`AudioEventWatcher` 注册 `IMMNotificationClient`（设备增删/状态/默认设备变化）与每个活动端点的 `IAudioSessionNotification`（新会话创建）；回调只做 `Set()` 唤醒引擎线程，实际枚举/注册同步由引擎线程 `SyncEndpoints()` 串行处理。事件注册失败时自动退回纯轮询。事件生效时兜底轮询 2s，否则 1s；浮窗可见时 350ms 主动 `Signal()` 刷新快照。
+- **托盘**：隐藏窗口接收 `Shell_NotifyIconW` 回调（左键切换、右键菜单、`TaskbarCreated` 重建图标）；`Shell_NotifyIconGetRect` 取图标矩形定位浮窗。
+- **浮窗**：WinForms 无边框 + `CS_DROPSHADOW` + `WS_EX_TOOLWINDOW`；自绘列表（`AppListPanel`）按 `DeviceDpi/96` 缩放；`ui.log` 记录 UI 与引擎事件（排错用）。
+- **写入规则**：命中规则的活会话调 `SetPersistedDefaultAudioEndpoint` 写 `eConsole/eMultimedia/eCommunications`，再 `Get(eMultimedia)` 回读比对；端点解析先按保存的 id、再按名称唯一匹配，否则 `endpoint_missing` 不写系统。
+
+## CLI（调试/脚本/无界面场景）
+
+```powershell
+$cli = '05-项目\AudioRouter\src\AudioRouter.Cli\bin\Release\net8.0\AudioRouter.Cli.exe'
+& $cli endpoints                         # 活跃渲染端点
+& $cli sessions                          # 端点 + 全部音频会话（含音量/静音/峰值）
+& $cli rules                             # 已保存规则
+& $cli assign Chrome.exe 6               # 新增/更新规则（索引/设备 id/名称片段）
+& $cli unassign Chrome.exe               # 删除规则并清除活会话上的固定
+& $cli status [--show-unmanaged]         # 只读状态快照（不写系统）
+& $cli reconcile                         # 单次写入/校验并写 status.json
+& $cli daemon --interval 1500 --verbose  # 无界面常驻协调（事件唤醒；与 Tray 互斥）
+& $cli daemon --once                     # 单轮
+& $cli autostart status                  # 查看 HKCU Run 自启值
+& $cli autostart on <AudioRouter.Tray.exe>   # 启用自启（显式传 Tray exe 路径）
+& $cli autostart off                     # 关闭自启
+```
+
+所有命令支持 `--json`。
+
+### 数据文件
+
+目录默认 `%LOCALAPPDATA%\AudioRouter\`，可用环境变量 `AUDIOROUTER_DATA` 重定向（测试/便携）。
+
+| 文件 | 说明 |
+|---|---|
+| `rules.json` | 规则表：`appKey -> { endpointId, endpointName, displayName, updatedAt }`，原子写 |
+| `settings.json` | 应用设置：`hintShown`、`autoCheckUpdates`（默认 true）、`lastUpdateCheck` |
+| `updates\` | 更新下载目录（`AudioRouter-<版本>.exe`，替换前校验 SHA-256；更新后可删） |
+| `status.json` | 引擎每轮协调后的 `ReconcileReport` 快照（UI 数据源） |
+| `daemon.pid` | 当前引擎进程 pid（Tray 或 CLI daemon；强杀可能残留，下次启动覆盖） |
+| `engine.log` | daemon 错误日志（>1MB 轮转为 `.1`） |
+| `ui.log` | 托盘/浮窗 UI 埋点与引擎事件状态（排错用） |
+
+## 状态机
+
+| state | 含义 |
+|---|---|
+| `unmanaged` | 无规则，跟随系统默认 |
+| `idle` | 有规则，但当前没有该应用的音频会话（无法写入/校验，规则已保存） |
+| `unapplied` | 只读 `status` 时：规则有、尚未写入该进程（`reconcile`/daemon 后变 `pending` 或 `active`） |
+| `pending` | 已固定且回读一致，但当前活跃音频流仍在旧端点；**重启应用或重开音频后生效** |
+| `active` | 音频流正在目标端点 |
+| `denied` | 目标进程以管理员/高权限运行，系统拒绝路由（`E_ACCESSDENIED`） |
+| `endpoint_missing` | 目标端点不在活跃列表（id 不匹配且名称找不到/不唯一）；不写系统，设备回来自动恢复 |
+| `error` | 其他错误（会话消失、写入/回读失败、策略接口不可用等） |
+
+聚合优先级：`denied > error > unapplied > (全部 active → active) > pending`。
+
+## 关键行为（M0 实测结论）
+
+- **提权目标不可路由**：对高完整性进程 `Set` 得 `0x80070005`；普通应用（Medium IL）正常；引擎应以**普通权限**常驻。
+- **写入需要活跃音频会话（活 pid）**：无会话进程返回 `0x80070057`，不能预绑定；`idle` 规则等应用发声时再处理。
+- **运行中的流不迁移**：切换后当前流仍在原端点（状态 `pending`）；应用重建音频流/重启后落到固定端点（`active`）。
+- **按 exe 身份跨进程持久化**：写一次 pid，Windows 记住该 exe；`clear` 后新流回到系统默认。
+- 接口未公开：按 build 选 IID（<21390 downlevel，≥21390 21H2+）。
+
+## 性能与响应（M3 实测）
+
+- 新音频会话出现 → 状态变 `active`：**19ms**（事件唤醒，原轮询最坏约 1s）。
+- 会话消失 → 状态识别：约 **1.9s**（无逐会话事件，走兜底轮询）。
+- `events active=True` 在本机（Win11 26300）实测通过。
+
+## 已知限制
+
+- 事件覆盖：设备变更、新会话创建；会话消失/转为 Inactive、音量改变等依赖兜底轮询（≤2s）或浮窗可见时的 350ms 刷新。未订阅 `IAudioSessionEvents` 逐会话事件。
+- 独占模式、DRM/受保护音频、多声道设备、蓝牙/物理热插拔、Win10 downlevel IID、系统重启后的持久化**尚未实测**。
+- `proc:` 规则按进程名匹配（拿不到 exe 路径或应用未运行时的兜底），同名不同路径 exe 会被一并匹配；运行中的应用 `assign` 生成精确 `exe:` 键。
+- 未运行且从未发声的应用无法预绑定（OS 限制）。
+- Win11 托盘图标默认可能收在溢出区；首次启动气泡提示依赖系统通知设置，菜单里「如何显示任务栏图标…」可随时查看。
+- 多会话应用：浮窗的音量/静音/峰值只控制主会话（优先 Active，否则第一个）。
+- 浮窗 SystemAware DPI（按启动时系统 DPI 缩放），跨显示器不同缩放不动态重排；Win11 下窗口圆角由 DWM 提供（Win10 为直角）。
+- 主题实时切换依赖收到 `WM_SETTINGCHANGE`；若个别环境未广播，重新打开浮窗时也会重新读取并应用。
+- 安装向导目前是英文（Inno `Default.isl`）；安装包与单文件 exe **未代码签名**，SmartScreen 可能提示。更新包完整性由清单 SHA-256 校验（清单经 HTTPS 从 GitHub Releases 获取）。
+- 自包含单文件约 68 MB；可 `scripts\publish.ps1 -FrameworkDependent` 减小体积但需已安装 .NET 8 Desktop Runtime。
+- 更新需要当前 exe 所在目录可写（按用户安装的 `%LOCALAPPDATA%\Programs\AudioRouter` 可写；若便携版放在只读目录会提示手动运行已下载的更新文件）。更新清单地址可用环境变量 `AUDIOROUTER_UPDATE_URL` 覆盖（自建源/测试）。
+- 自动检查只提醒不自动安装；旧版（≤0.4.x）无更新功能，需手动安装一次 0.5.0，之后可应用内更新。
+- 托盘右键菜单各项（关于/打开数据目录/如何显示/自启切换）未逐项自动点击验证（菜单窗口出现已验证；自启逻辑通过 CLI 与注册表验证）。
+- daemon 默认轮询间隔可调（事件生效时至少 2s 兜底）。
+- 本机为提权会话时直接用工作区路径的 exe 写 TEMP/运行安装器可能被会话沙箱拒绝（环境机制）；测试统一复制到 TEMP 下执行。
+
+## 路线图
+
+- 贴边迷你条（可选）、`IAudioSessionEvents` 逐会话事件、中文安装向导、代码签名。
+- 虚拟音频设备 + 用户态转发（强制路由、多路同时输出、单端点多声道拆分）。

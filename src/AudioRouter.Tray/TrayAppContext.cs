@@ -1,0 +1,517 @@
+using System.Diagnostics;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+using AudioRouter.Core;
+
+namespace AudioRouter.Tray;
+
+internal sealed class TrayAppContext : ApplicationContext
+{
+    private const uint TrayId = 0x4155; // 'AU'
+    private readonly Mutex _singleMutex;
+    private readonly Mutex _engineMutex;
+    private readonly EngineHost _host;
+    private readonly Icon _icon;
+    private readonly TrayHostForm _trayHost;
+    private readonly ContextMenuStrip _menu;
+    private readonly ToolStripMenuItem _autostartItem;
+    private readonly ToolStripMenuItem _autoUpdateItem;
+    private readonly FlyoutForm _flyout;
+    private bool _iconAdded;
+    private bool _updateBusy;
+    private bool _updating;
+    private readonly string _currentVersion = typeof(TrayAppContext).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
+
+    public TrayAppContext(bool showOnStart, Mutex singleMutex)
+    {
+        _singleMutex = singleMutex;
+        TryCleanupOldExe();
+
+        _engineMutex = new Mutex(true, @"Local\AudioRouter.Daemon", out bool owner);
+        _host = new EngineHost(_engineMutex, owner);
+        _icon = TrayIconFactory.Create();
+        _trayHost = new TrayHostForm();
+        _trayHost.TaskbarRestarted += ReaddIcon;
+        _trayHost.LeftClick += ToggleFlyout;
+        _trayHost.RightClick += ShowTrayMenu;
+
+        var theme = Theme.Resolve();
+        _menu = MenuStyle.Create(theme);
+        var open = MenuStyle.Item("打开面板", theme);
+        open.Click += (_, _) => ShowFlyout();
+
+        var checkUpdate = MenuStyle.Item("检查更新…", theme);
+        checkUpdate.Click += (_, _) => CheckForUpdatesAsync(manual: true);
+
+        _autoUpdateItem = MenuStyle.Item("自动检查更新", theme);
+        _autoUpdateItem.Click += (_, _) => ToggleAutoCheckUpdates();
+
+        _autostartItem = MenuStyle.Item("开机自启（当前用户）", theme);
+        _autostartItem.Click += (_, _) => ToggleAutostart();
+
+        var guide = MenuStyle.Item("如何显示任务栏图标…", theme);
+        guide.Click += (_, _) => ShowTrayGuide();
+
+        var dataDir = MenuStyle.Item("打开数据目录", theme);
+        dataDir.Click += (_, _) => OpenDataDir();
+
+        var about = MenuStyle.Item("关于 AudioRouter…", theme);
+        about.Click += (_, _) => ShowAbout();
+
+        var exit = MenuStyle.Item("退出 AudioRouter", theme);
+        exit.Click += (_, _) => ExitApp();
+
+        _menu.Items.Add(open);
+        _menu.Items.Add(new ToolStripSeparator());
+        _menu.Items.Add(checkUpdate);
+        _menu.Items.Add(_autoUpdateItem);
+        _menu.Items.Add(new ToolStripSeparator());
+        _menu.Items.Add(_autostartItem);
+        _menu.Items.Add(guide);
+        _menu.Items.Add(dataDir);
+        _menu.Items.Add(about);
+        _menu.Items.Add(new ToolStripSeparator());
+        _menu.Items.Add(exit);
+
+        _ = _trayHost.Handle; // ensure the hidden host window exists
+        AddIcon();
+
+        _flyout = new FlyoutForm(_host, _icon);
+
+        ScheduleFirstRunHint();
+        StartAutoUpdateCheck();
+
+        if (showOnStart)
+        {
+            var t = new System.Windows.Forms.Timer { Interval = 350 };
+            t.Tick += (_, _) =>
+            {
+                t.Stop();
+                t.Dispose();
+                ShowFlyout();
+            };
+            t.Start();
+        }
+    }
+
+    // ---------- 更新后清理旧 exe ----------
+    private static void TryCleanupOldExe()
+    {
+        try
+        {
+            string? exe = Environment.ProcessPath;
+            if (string.IsNullOrEmpty(exe)) return;
+            string old = exe + ".old";
+            if (File.Exists(old)) File.Delete(old);
+        }
+        catch
+        {
+            // 旧实例刚退出时可能仍被占用：稍后重试一次
+            var t = new System.Windows.Forms.Timer { Interval = 1500 };
+            t.Tick += (_, _) =>
+            {
+                t.Stop();
+                t.Dispose();
+                try
+                {
+                    string? exe = Environment.ProcessPath;
+                    if (!string.IsNullOrEmpty(exe))
+                    {
+                        string old = exe + ".old";
+                        if (File.Exists(old)) File.Delete(old);
+                    }
+                }
+                catch { }
+            };
+            t.Start();
+        }
+    }
+
+    // ---------- 更新检查 / 下载 / 应用 ----------
+    private void StartAutoUpdateCheck()
+    {
+        var t = new System.Windows.Forms.Timer { Interval = 9000 };
+        t.Tick += (_, _) =>
+        {
+            t.Stop();
+            t.Dispose();
+            try
+            {
+                var s = SettingsStore.Load();
+                if (!s.AutoCheckUpdates) return;
+                if (!string.IsNullOrEmpty(s.LastUpdateCheck) &&
+                    DateTimeOffset.TryParse(s.LastUpdateCheck, out var last) &&
+                    (DateTimeOffset.Now - last).TotalHours < 24) return;
+                CheckForUpdatesAsync(manual: false);
+            }
+            catch { }
+        };
+        t.Start();
+    }
+
+    private void CheckForUpdatesAsync(bool manual)
+    {
+        if (_updating) return;
+        if (_updateBusy)
+        {
+            if (manual) MessageBox.Show("正在检查更新，请稍候…", "AudioRouter", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        _updateBusy = true;
+        Task.Run(async () =>
+        {
+            var (manifest, error) = await UpdateService.FetchManifestAsync().ConfigureAwait(false);
+            void Finish()
+            {
+                _updateBusy = false;
+                try
+                {
+                    var s = SettingsStore.Load();
+                    s.LastUpdateCheck = DateTimeOffset.Now.ToString("o");
+                    SettingsStore.Save(s);
+                }
+                catch { }
+                TrayLog.Write($"Update check manual={manual} latest={(manifest?.Version ?? "<null>")} current={_currentVersion} error={error ?? "-"}");
+                try
+                {
+                    if (manual) OnManualUpdateResult(manifest, error);
+                    else OnAutoUpdateResult(manifest, error);
+                }
+                catch { }
+            }
+            try
+            {
+                if (_trayHost.IsHandleCreated) _trayHost.BeginInvoke((Action)Finish);
+                else _updateBusy = false;
+            }
+            catch
+            {
+                _updateBusy = false;
+            }
+        });
+    }
+
+    private void OnAutoUpdateResult(UpdateManifest? manifest, string? error)
+    {
+        if (error != null || manifest == null) return;
+        if (!UpdateService.IsNewer(_currentVersion, manifest.Version)) return;
+        TrayLog.Write($"Update available latest={manifest.Version} current={_currentVersion}");
+        ShowBalloon("发现新版本 v" + UpdateService.NormalizeVersion(manifest.Version), "右键托盘图标 → 检查更新… 下载并更新");
+    }
+
+    private void OnManualUpdateResult(UpdateManifest? manifest, string? error)
+    {
+        if (error != null || manifest == null)
+        {
+            MessageBox.Show("检查更新失败：" + (error ?? "未知错误"), "AudioRouter", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        if (!UpdateService.IsNewer(_currentVersion, manifest.Version))
+        {
+            MessageBox.Show($"当前已是最新版本（v{_currentVersion}）。", "检查更新", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
+        }
+        string ver = UpdateService.NormalizeVersion(manifest.Version);
+        string notes = string.IsNullOrWhiteSpace(manifest.Notes) ? "" : "\n\n更新说明：\n" + manifest.Notes!.Trim();
+        TrayLog.Write($"Update available latest={manifest.Version} current={_currentVersion} manual=True");
+        var r = MessageBox.Show($"发现新版本 v{ver}（当前 v{_currentVersion}）。{notes}\n\n是否立即下载并更新？", "检查更新", MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+        if (r == DialogResult.Yes) StartDownloadAndApply(manifest);
+    }
+
+    private void StartDownloadAndApply(UpdateManifest manifest)
+    {
+        var asset = manifest.Portable;
+        if (asset == null || string.IsNullOrWhiteSpace(asset.Url))
+        {
+            MessageBox.Show("该版本未提供便携更新包（portable.url 缺失）。", "检查更新", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        string ver = UpdateService.NormalizeVersion(manifest.Version);
+        string dest;
+        try
+        {
+            Directory.CreateDirectory(UpdateService.UpdatesDir);
+            dest = Path.Combine(UpdateService.UpdatesDir, $"AudioRouter-{ver}.exe");
+            if (File.Exists(dest)) File.Delete(dest);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("无法准备更新目录：" + ex.Message, "检查更新", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+
+        using var dlg = new UpdateProgressForm(ver, asset, dest);
+        var res = dlg.ShowDialog();
+        if (res == DialogResult.Abort)
+        {
+            MessageBox.Show("下载更新失败：" + (dlg.ErrorMessage ?? "未知错误"), "检查更新", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        if (res != DialogResult.OK) return;
+
+        var (ok, err) = UpdateService.VerifyAsset(dest, asset);
+        if (!ok)
+        {
+            try { File.Delete(dest); } catch { }
+            MessageBox.Show("更新包校验失败：" + err, "检查更新", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            return;
+        }
+        ApplyUpdate(dest);
+    }
+
+    private void ApplyUpdate(string newExePath)
+    {
+        try
+        {
+            string exe = Environment.ProcessPath ?? throw new InvalidOperationException("无法确定当前程序路径");
+            string oldExe = exe + ".old";
+            try { if (File.Exists(oldExe)) File.Delete(oldExe); } catch { }
+            File.Move(exe, oldExe);
+            try
+            {
+                File.Copy(newExePath, exe, overwrite: true);
+            }
+            catch
+            {
+                try { if (!File.Exists(exe) && File.Exists(oldExe)) File.Move(oldExe, exe); } catch { }
+                throw;
+            }
+            TrayLog.Write($"Update applied newExe={newExePath} target={exe}");
+
+            _updating = true;
+            _flyout.Hide();
+            RemoveIcon();
+            _host.Dispose();
+            try { _engineMutex.Dispose(); } catch { }
+            try { _singleMutex.Dispose(); } catch { }
+
+            // 直接启动新版本（GUI 进程，不经过 cmd）；新实例启动后会清理 .old
+            Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(exe)! });
+            Application.Exit();
+        }
+        catch (Exception ex)
+        {
+            TrayLog.Write("Update apply failed: " + ex.Message);
+            MessageBox.Show("应用更新失败：" + ex.Message + "\n\n可手动运行已下载的更新文件：\n" + newExePath, "AudioRouter", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private void ToggleAutoCheckUpdates()
+    {
+        try
+        {
+            var s = SettingsStore.Load();
+            s.AutoCheckUpdates = !s.AutoCheckUpdates;
+            SettingsStore.Save(s);
+            TrayLog.Write($"AutoCheckUpdates -> {s.AutoCheckUpdates}");
+        }
+        catch { }
+    }
+
+    // ---------- 托盘基础 ----------
+    private void AddIcon()
+    {
+        var data = new NativeMethods.NOTIFYICONDATAW
+        {
+            cbSize = Marshal.SizeOf<NativeMethods.NOTIFYICONDATAW>(),
+            hWnd = _trayHost.Handle,
+            uID = TrayId,
+            uFlags = NativeMethods.NIF_MESSAGE | NativeMethods.NIF_ICON | NativeMethods.NIF_TIP,
+            uCallbackMessage = NativeMethods.CallbackMessage,
+            hIcon = _icon.Handle,
+            szTip = "AudioRouter — 按应用分配音频输出",
+            szInfo = "",
+            szInfoTitle = "",
+        };
+        _iconAdded = NativeMethods.Shell_NotifyIconW(NativeMethods.NIM_ADD, ref data);
+        if (!_iconAdded) _iconAdded = NativeMethods.Shell_NotifyIconW(NativeMethods.NIM_ADD, ref data);
+    }
+
+    private void ReaddIcon()
+    {
+        _iconAdded = false;
+        AddIcon();
+    }
+
+    private void RemoveIcon()
+    {
+        if (!_iconAdded) return;
+        var data = new NativeMethods.NOTIFYICONDATAW
+        {
+            cbSize = Marshal.SizeOf<NativeMethods.NOTIFYICONDATAW>(),
+            hWnd = _trayHost.Handle,
+            uID = TrayId,
+            szTip = "",
+            szInfo = "",
+            szInfoTitle = "",
+        };
+        NativeMethods.Shell_NotifyIconW(NativeMethods.NIM_DELETE, ref data);
+        _iconAdded = false;
+    }
+
+    private Rectangle? GetIconRect()
+    {
+        var id = new NativeMethods.NOTIFYICONIDENTIFIER
+        {
+            cbSize = Marshal.SizeOf<NativeMethods.NOTIFYICONIDENTIFIER>(),
+            hWnd = _trayHost.Handle,
+            uID = TrayId,
+        };
+        int hr = NativeMethods.Shell_NotifyIconGetRect(ref id, out var r);
+        if (hr == 0 && r.Right > r.Left && r.Bottom > r.Top)
+            return new Rectangle(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
+        return null;
+    }
+
+    private void ToggleFlyout()
+    {
+        if (_flyout.Visible)
+        {
+            _flyout.Hide();
+            return;
+        }
+        if (_flyout.WasRecentlyDeactivated) return; // 托盘点击导致的失焦隐藏：视为关闭
+        ShowFlyout();
+    }
+
+    private void ShowFlyout()
+    {
+        _flyout.ShowAtTray(GetIconRect());
+    }
+
+    private void ShowTrayMenu()
+    {
+        try
+        {
+            var autoCheck = SettingsStore.Load().AutoCheckUpdates;
+            _autoUpdateItem.Text = (autoCheck ? "✓ " : "    ") + "自动检查更新";
+            var autoStart = Autostart.IsEnabled();
+            _autostartItem.Text = (autoStart ? "✓ " : "    ") + "开机自启（当前用户）";
+        }
+        catch { }
+        try { MenuStyle.Apply(_menu, Theme.Resolve()); } catch { }
+        _menu.Show(Cursor.Position);
+    }
+
+    private void ToggleAutostart()
+    {
+        try
+        {
+            bool target = !Autostart.IsEnabled();
+            string? exe = Environment.ProcessPath;
+            Autostart.SetEnabled(target, exe);
+            TrayLog.Write($"Autostart toggled target={target} now={Autostart.IsEnabled()} exe={exe}");
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show("设置开机自启失败：" + ex.Message, "AudioRouter", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private void ScheduleFirstRunHint()
+    {
+        try
+        {
+            if (SettingsStore.Load().HintShown) return;
+            var timer = new System.Windows.Forms.Timer { Interval = 1800 };
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                timer.Dispose();
+                bool ok = ShowBalloon("AudioRouter 已启动",
+                    "没看到图标？点任务栏右下角 ^，在「其他系统托盘图标」里把 AudioRouter 拖到任务栏；或到 设置 → 个性化 → 任务栏 → 其他系统托盘图标 打开。");
+                TrayLog.Write($"FirstRunHint sent ok={ok}");
+                try
+                {
+                    var s = SettingsStore.Load();
+                    s.HintShown = true;
+                    SettingsStore.Save(s);
+                }
+                catch { }
+            };
+            timer.Start();
+        }
+        catch { }
+    }
+
+    private bool ShowBalloon(string title, string text)
+    {
+        try
+        {
+            var data = new NativeMethods.NOTIFYICONDATAW
+            {
+                cbSize = Marshal.SizeOf<NativeMethods.NOTIFYICONDATAW>(),
+                hWnd = _trayHost.Handle,
+                uID = TrayId,
+                uFlags = NativeMethods.NIF_MESSAGE | NativeMethods.NIF_ICON | NativeMethods.NIF_TIP | NativeMethods.NIF_INFO,
+                uCallbackMessage = NativeMethods.CallbackMessage,
+                hIcon = _icon.Handle,
+                szTip = "AudioRouter — 按应用分配音频输出",
+                szInfo = text,
+                szInfoTitle = title,
+                dwInfoFlags = 0x1, // NIIF_INFO
+            };
+            return NativeMethods.Shell_NotifyIconW(NativeMethods.NIM_MODIFY, ref data);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void ShowTrayGuide()
+    {
+        var r = MessageBox.Show(
+            "Windows 11 默认会把新托盘图标放进「其他系统托盘图标」。\n\n" +
+            "1. 点击任务栏右下角的 ^（显示隐藏的图标）\n" +
+            "2. 找到 AudioRouter 图标，把它拖到任务栏上即可常驻\n\n" +
+            "也可以到 设置 → 个性化 → 任务栏 → 其他系统托盘图标 里打开。\n\n" +
+            "现在打开任务栏设置吗？",
+            "如何显示任务栏图标", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+        if (r == DialogResult.Yes)
+        {
+            try { Process.Start(new ProcessStartInfo("ms-settings:taskbar") { UseShellExecute = true }); } catch { }
+        }
+    }
+
+    private static void OpenDataDir()
+    {
+        try
+        {
+            Directory.CreateDirectory(RulesStore.DataDir);
+            Process.Start(new ProcessStartInfo("explorer.exe", "\"" + RulesStore.DataDir + "\"") { UseShellExecute = true });
+        }
+        catch { }
+    }
+
+    private void ShowAbout()
+    {
+        string autostart = Autostart.IsEnabled() ? "已启用" : "未启用";
+        string autoUpdate = SettingsStore.Load().AutoCheckUpdates ? "已启用（每 24 小时检查一次）" : "未启用";
+        string text =
+            $"AudioRouter {_currentVersion}\n" +
+            "按应用分配 Windows 音频输出端点（常驻托盘 + 浮窗）\n\n" +
+            $"数据目录：{RulesStore.DataDir}\n" +
+            $"引擎：{(_host.IsOwner ? "本进程内嵌（常驻协调）" : "外部 daemon（本进程仅 UI）")}\n" +
+            $"开机自启：{autostart}\n" +
+            $"自动更新检查：{autoUpdate}\n\n" +
+            "状态说明：\n" +
+            "  生效中 = 应用音频流正在目标端点\n" +
+            "  待生效 = 已固定，重启应用或重开音频后生效\n" +
+            "  高权限 = 以管理员运行的应用无法分配\n" +
+            "  端点缺失 = 目标设备当前不可用，插回后自动恢复\n\n" +
+            $"GitHub：https://github.com/AdaJyao/AudioRouter";
+        MessageBox.Show(text, "关于 AudioRouter", MessageBoxButtons.OK, MessageBoxIcon.Information);
+    }
+
+    private void ExitApp()
+    {
+        _flyout.Hide();
+        RemoveIcon();
+        _host.Dispose();
+        try { _engineMutex.Dispose(); } catch { }
+        try { _singleMutex.Dispose(); } catch { }
+        Application.Exit();
+    }
+}

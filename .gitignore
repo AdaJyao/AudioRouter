@@ -1,0 +1,11 @@
+# build outputs
+bin/
+obj/
+.vs/
+*.user
+
+# release artifacts (uploaded to GitHub Releases; not committed)
+dist/
+
+# third-party reference source (downloaded wheel, MIT)
+.ref/

@@ -1,0 +1,47 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{9D8AD626-5D42-4391-90E3-2A75B3C13C88}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AudioRouter.Core", "src\AudioRouter.Core\AudioRouter.Core.csproj", "{8E16EB08-7D8E-431B-A2A5-BE47C1B01514}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AudioRouter.Cli", "src\AudioRouter.Cli\AudioRouter.Cli.csproj", "{753FC990-1406-4D27-A1EF-60D10D23566B}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AudioRouter.Spike", "M0-Spike\AudioRouter.Spike.csproj", "{E1581A39-3614-4BA8-AA1C-67E6AAAC96EE}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AudioRouter.Tray", "src\AudioRouter.Tray\AudioRouter.Tray.csproj", "{E3E98DB3-B471-4424-8C93-50CB8E4C72FD}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{8E16EB08-7D8E-431B-A2A5-BE47C1B01514}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{8E16EB08-7D8E-431B-A2A5-BE47C1B01514}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{8E16EB08-7D8E-431B-A2A5-BE47C1B01514}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{8E16EB08-7D8E-431B-A2A5-BE47C1B01514}.Release|Any CPU.Build.0 = Release|Any CPU
+		{753FC990-1406-4D27-A1EF-60D10D23566B}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{753FC990-1406-4D27-A1EF-60D10D23566B}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{753FC990-1406-4D27-A1EF-60D10D23566B}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{753FC990-1406-4D27-A1EF-60D10D23566B}.Release|Any CPU.Build.0 = Release|Any CPU
+		{E1581A39-3614-4BA8-AA1C-67E6AAAC96EE}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{E1581A39-3614-4BA8-AA1C-67E6AAAC96EE}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{E1581A39-3614-4BA8-AA1C-67E6AAAC96EE}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{E1581A39-3614-4BA8-AA1C-67E6AAAC96EE}.Release|Any CPU.Build.0 = Release|Any CPU
+		{E3E98DB3-B471-4424-8C93-50CB8E4C72FD}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{E3E98DB3-B471-4424-8C93-50CB8E4C72FD}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{E3E98DB3-B471-4424-8C93-50CB8E4C72FD}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{E3E98DB3-B471-4424-8C93-50CB8E4C72FD}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{8E16EB08-7D8E-431B-A2A5-BE47C1B01514} = {9D8AD626-5D42-4391-90E3-2A75B3C13C88}
+		{753FC990-1406-4D27-A1EF-60D10D23566B} = {9D8AD626-5D42-4391-90E3-2A75B3C13C88}
+		{E3E98DB3-B471-4424-8C93-50CB8E4C72FD} = {9D8AD626-5D42-4391-90E3-2A75B3C13C88}
+	EndGlobalSection
+EndGlobal
