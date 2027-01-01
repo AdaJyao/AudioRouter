@@ -3,7 +3,7 @@
 ; 前置：先运行 scripts\publish.ps1 生成 dist\win-x64\AudioRouter.Tray.exe
 ; 说明：按当前用户安装（PrivilegesRequired=lowest），默认目录 %LOCALAPPDATA%\Programs\AudioRouter
 #define MyAppName "AudioRouter"
-#define MyAppVersion "0.6.3"
+#define MyAppVersion "0.6.4"
 #define MyAppExeName "AudioRouter.Tray.exe"
 
 [Setup]
@@ -27,7 +27,7 @@ SetupIconFile=..\assets\AudioRouter.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 AppMutex=Local\AudioRouter.Tray
 UninstallDisplayName={#MyAppName} {#MyAppVersion}
-VersionInfoVersion=0.6.3.0
+VersionInfoVersion=0.6.4.0
 VersionInfoProductName=AudioRouter
 VersionInfoDescription=AudioRouter Setup
 
@@ -48,7 +48,7 @@ Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "AudioRouter"; ValueData: """{app}\{#MyAppExeName}"""; Flags: uninsdeletevalue; Tasks: autostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "AudioRouter"; ValueData: """{app}\{#MyAppExeName}"" --autostart"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "启动 {#MyAppName}"; Flags: nowait postinstall skipifsilent

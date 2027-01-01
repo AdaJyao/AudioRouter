@@ -25,12 +25,16 @@ internal sealed class TrayAppContext : ApplicationContext
     private bool _updateBusy;
     private bool _updating;
     private bool _stripDiagDock;
+    private readonly EventWaitHandle _showEvent;
+    private RegisteredWaitHandle? _showWait;
+    private volatile bool _exiting;
     private readonly string _currentVersion = typeof(TrayAppContext).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
 
     public TrayAppContext(bool showOnStart, Mutex singleMutex)
     {
         _singleMutex = singleMutex;
         TryCleanupOldExe();
+        Autostart.EnsureSilentFlag();
 
         _engineMutex = new Mutex(true, @"Local\AudioRouter.Daemon", out bool owner);
         _host = new EngineHost(_engineMutex, owner);
@@ -86,6 +90,10 @@ internal sealed class TrayAppContext : ApplicationContext
         AddIcon();
 
         _flyout = new FlyoutForm(_host, _icon);
+
+        // 再次启动 exe（单实例）：新实例 Set 这个命名事件 → 本实例弹出现有浮窗
+        _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Program.ShowEventName);
+        _showWait = ThreadPool.RegisterWaitForSingleObject(_showEvent, OnShowSignal, null, Timeout.Infinite, executeOnlyOnce: false);
 
         _strip = new TaskbarStrip(() => ShowFlyout(), () => ShowTrayMenu());
         _stripTimer = new System.Windows.Forms.Timer { Interval = 500 };
@@ -297,10 +305,11 @@ internal sealed class TrayAppContext : ApplicationContext
             try { _stripTimer.Stop(); _strip.Dispose(); } catch { }
             RemoveIcon();
             _host.Dispose();
+            StopShowSignal();
             try { _engineMutex.Dispose(); } catch { }
             try { _singleMutex.Dispose(); } catch { }
 
-            // 直接启动新版本（GUI 进程，不经过 cmd）；新实例启动后会清理 .old
+            // 直接启动新版本（GUI 进程，不经过 cmd）；新实例启动后会清理 .old，并默认弹出面板
             Process.Start(new ProcessStartInfo(exe) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(exe)! });
             Application.Exit();
         }
@@ -469,6 +478,25 @@ internal sealed class TrayAppContext : ApplicationContext
         _flyout.ShowAtTray(GetIconRect());
     }
 
+    /// <summary>另一个 AudioRouter.Tray.exe 启动后发出的“显示面板”信号（线程池线程回调）。</summary>
+    private void OnShowSignal(object? state, bool timedOut)
+    {
+        if (timedOut || _exiting) return;
+        try
+        {
+            if (_trayHost.IsHandleCreated)
+                _trayHost.BeginInvoke(new Action(() => { if (!_exiting) ShowFlyout(); }));
+        }
+        catch { }
+    }
+
+    private void StopShowSignal()
+    {
+        _exiting = true;
+        try { _showWait?.Unregister(null); } catch { }
+        try { _showEvent.Dispose(); } catch { }
+    }
+
     private void ShowTrayMenu()
     {
         try
@@ -601,6 +629,7 @@ internal sealed class TrayAppContext : ApplicationContext
         try { _stripTimer.Stop(); _strip.Dispose(); } catch { }
         RemoveIcon();
         _host.Dispose();
+        StopShowSignal();
         try { _engineMutex.Dispose(); } catch { }
         try { _singleMutex.Dispose(); } catch { }
         Application.Exit();

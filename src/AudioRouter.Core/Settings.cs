@@ -38,6 +38,8 @@ public static class Autostart
 {
     public const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
     public const string ValueName = "AudioRouter";
+    /// <summary>写入 Run 的静默启动参数：开机自启时不弹出面板（默认双击启动会弹出）。</summary>
+    public const string SilentArgument = "--autostart";
 
     public static bool IsEnabled()
     {
@@ -78,11 +80,33 @@ public static class Autostart
             if (!File.Exists(exe)) throw new FileNotFoundException("自启目标不存在：" + exe, exe);
             if (!IsGuiSubsystem(exe))
                 throw new InvalidOperationException("目标程序不是 GUI 程序（会在启动时弹出控制台窗口），已拒绝写入自启：" + exe);
-            key.SetValue(ValueName, "\"" + exe + "\"", RegistryValueKind.String);
+            key.SetValue(ValueName, "\"" + exe + "\" " + SilentArgument, RegistryValueKind.String);
         }
         else
         {
             key.DeleteValue(ValueName, throwOnMissingValue: false);
+        }
+    }
+
+    /// <summary>
+    /// 旧版本（≤0.6.3）写入的 Run 值是 "exe"（无参数）。升级后首次启动时给指向当前 exe 的旧条目补上 --autostart，
+    /// 避免下次开机自启时弹出面板。只迁移指向当前 exe 的条目，不动用户自定义的其他目标。
+    /// </summary>
+    public static void EnsureSilentFlag(string? currentExe = null)
+    {
+        try
+        {
+            string? cmd = GetCommand();
+            if (string.IsNullOrWhiteSpace(cmd)) return;
+            if (cmd.Contains(SilentArgument, StringComparison.OrdinalIgnoreCase)) return;
+            string? exe = string.IsNullOrEmpty(currentExe) ? Environment.ProcessPath : currentExe;
+            if (string.IsNullOrEmpty(exe)) return;
+            if (!string.Equals(cmd.Trim(), "\"" + exe + "\"", StringComparison.OrdinalIgnoreCase)) return;
+            SetEnabled(true, exe);
+        }
+        catch
+        {
+            // 迁移失败不影响使用（最坏情况是开机时多弹一次面板）
         }
     }
 
