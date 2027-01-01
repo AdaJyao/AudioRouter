@@ -17,10 +17,14 @@ internal sealed class TrayAppContext : ApplicationContext
     private readonly ContextMenuStrip _menu;
     private readonly ToolStripMenuItem _autostartItem;
     private readonly ToolStripMenuItem _autoUpdateItem;
+    private readonly ToolStripMenuItem _stripItem;
     private readonly FlyoutForm _flyout;
+    private readonly TaskbarStrip _strip;
+    private readonly System.Windows.Forms.Timer _stripTimer;
     private bool _iconAdded;
     private bool _updateBusy;
     private bool _updating;
+    private bool _stripDiagDock;
     private readonly string _currentVersion = typeof(TrayAppContext).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
 
     public TrayAppContext(bool showOnStart, Mutex singleMutex)
@@ -47,6 +51,9 @@ internal sealed class TrayAppContext : ApplicationContext
         _autoUpdateItem = MenuStyle.Item("自动检查更新", theme);
         _autoUpdateItem.Click += (_, _) => ToggleAutoCheckUpdates();
 
+        _stripItem = MenuStyle.Item("任务栏挂件", theme);
+        _stripItem.Click += (_, _) => ToggleTaskbarWidget();
+
         _autostartItem = MenuStyle.Item("开机自启（当前用户）", theme);
         _autostartItem.Click += (_, _) => ToggleAutostart();
 
@@ -66,6 +73,7 @@ internal sealed class TrayAppContext : ApplicationContext
         _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add(checkUpdate);
         _menu.Items.Add(_autoUpdateItem);
+        _menu.Items.Add(_stripItem);
         _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add(_autostartItem);
         _menu.Items.Add(guide);
@@ -78,6 +86,11 @@ internal sealed class TrayAppContext : ApplicationContext
         AddIcon();
 
         _flyout = new FlyoutForm(_host, _icon);
+
+        _strip = new TaskbarStrip(() => ShowFlyout(), () => ShowTrayMenu());
+        _stripTimer = new System.Windows.Forms.Timer { Interval = 500 };
+        _stripTimer.Tick += (_, _) => UpdateTaskbarStrip();
+        _stripTimer.Start();
 
         ScheduleFirstRunHint();
         StartAutoUpdateCheck();
@@ -281,6 +294,7 @@ internal sealed class TrayAppContext : ApplicationContext
 
             _updating = true;
             _flyout.Hide();
+            try { _stripTimer.Stop(); _strip.Dispose(); } catch { }
             RemoveIcon();
             _host.Dispose();
             try { _engineMutex.Dispose(); } catch { }
@@ -307,6 +321,80 @@ internal sealed class TrayAppContext : ApplicationContext
             TrayLog.Write($"AutoCheckUpdates -> {s.AutoCheckUpdates}");
         }
         catch { }
+    }
+
+    // ---------- 任务栏挂件（设计借鉴 BatteryHub：挂件直接画在任务栏通知区域左侧） ----------
+    private void ToggleTaskbarWidget()
+    {
+        try
+        {
+            var s = SettingsStore.Load();
+            s.ShowTaskbarWidget = !s.ShowTaskbarWidget;
+            SettingsStore.Save(s);
+            TrayLog.Write($"ShowTaskbarWidget -> {s.ShowTaskbarWidget}");
+            if (!s.ShowTaskbarWidget) _strip.Hide();
+            else UpdateTaskbarStrip();
+        }
+        catch { }
+    }
+
+    private void UpdateTaskbarStrip()
+    {
+        try
+        {
+            if (_updating) return;
+            var s = SettingsStore.Load();
+            if (!s.ShowTaskbarWidget) { _strip.Hide(); return; }
+            if (!TaskbarStrip.TryGetDock(out IntPtr tb, out var taskbar, out var tray, out float scale))
+            {
+                if (!_stripDiagDock) { _stripDiagDock = true; TrayLog.Write("strip: TryGetDock=false"); }
+                _strip.Hide();
+                return;
+            }
+            if (!_stripDiagDock) { _stripDiagDock = true; TrayLog.Write($"strip: dock tb={tb} taskbar={taskbar} tray={tray} scale={scale}"); }
+            var report = _host.GetReport();
+            if (report == null) { _strip.Hide(); return; }
+
+            // 每个正在发声的输出端点一个挂件：环形电平 + 端点短名（最多 3 个 + “+N”）
+            var order = new List<string>();
+            var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var peaks = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+            foreach (var app in report.Apps)
+            {
+                foreach (var ss in app.Sessions)
+                {
+                    if (ss.SessionState != "Active") continue;
+                    string key = string.IsNullOrEmpty(ss.EndpointId) ? ss.EndpointName : ss.EndpointId;
+                    if (!names.ContainsKey(key))
+                    {
+                        names[key] = ss.EndpointName;
+                        peaks[key] = 0f;
+                        order.Add(key);
+                    }
+                    peaks[key] = Math.Max(peaks[key], ss.Peak);
+                }
+            }
+            var widgets = new List<TaskbarStrip.Widget>();
+            if (order.Count > 0)
+            {
+                foreach (var key in order.OrderByDescending(k => peaks[k]).Take(3))
+                    widgets.Add(new TaskbarStrip.Widget(TaskbarStrip.ShortName(names[key]), peaks[key]));
+                if (order.Count > 3) widgets.Add(new TaskbarStrip.Widget($"+{order.Count - 3}", 0f));
+                _host.Signal(); // 条带可见期间每 500ms 刷新一轮峰值
+            }
+            else
+            {
+                var def = report.Endpoints.FirstOrDefault(e => e.IsDefault) ?? report.Endpoints.FirstOrDefault();
+                if (def == null) { _strip.Hide(); return; }
+                widgets.Add(new TaskbarStrip.Widget(TaskbarStrip.ShortName(def.Name), 0f));
+            }
+            _strip.Render(widgets, tb, taskbar, tray, scale, Theme.TaskbarPrefersLight());
+        }
+        catch (Exception ex)
+        {
+            TrayLog.Write("strip: update error: " + ex.Message);
+            try { _strip.Hide(); } catch { }
+        }
     }
 
     // ---------- 托盘基础 ----------
@@ -386,6 +474,7 @@ internal sealed class TrayAppContext : ApplicationContext
         {
             var autoCheck = SettingsStore.Load().AutoCheckUpdates;
             _autoUpdateItem.Text = (autoCheck ? "✓ " : "    ") + "自动检查更新";
+            _stripItem.Text = (SettingsStore.Load().ShowTaskbarWidget ? "✓ " : "    ") + "任务栏挂件";
             var autoStart = Autostart.IsEnabled();
             _autostartItem.Text = (autoStart ? "✓ " : "    ") + "开机自启（当前用户）";
         }
@@ -508,6 +597,7 @@ internal sealed class TrayAppContext : ApplicationContext
     private void ExitApp()
     {
         _flyout.Hide();
+        try { _stripTimer.Stop(); _strip.Dispose(); } catch { }
         RemoveIcon();
         _host.Dispose();
         try { _engineMutex.Dispose(); } catch { }

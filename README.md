@@ -12,6 +12,7 @@ Windows 轻量常驻后台的「按应用分配音频输出端点」工具。
 - ✅ M3 自启/托盘菜单/首次提示、事件驱动唤醒、自包含发布与 Inno 安装包——见 [M3-验证记录.md](M3-验证记录.md)
 - ✅ UI 重设计（卡片式布局、明/暗双主题并跟随系统，v0.4.0 起）——见 [UI-重设计记录.md](UI-重设计记录.md)
 - ✅ v0.5.0 内置更新（检查更新 / 自动检查 / 下载校验 / 自替换重启）并发布到 GitHub Releases——见 [更新功能与发布记录.md](更新功能与发布记录.md)
+- ✅ v0.6.0 任务栏挂件（借鉴 BatteryHub：通知区域左侧胶囊条 + 环形电平挂件，自动避让）+ 代码签名（自签名证书）——见 [任务栏挂件与代码签名记录.md](任务栏挂件与代码签名记录.md)
 - ⏳ 后续（可选）：贴边迷你条、逐会话事件、中文安装向导、代码签名、虚拟音频设备（强制路由/多路输出/通道拆分）
 
 | 暗色主题 | 浅色主题 |
@@ -20,17 +21,23 @@ Windows 轻量常驻后台的「按应用分配音频输出端点」工具。
 
 （旧版界面截图：docs/m2-flyout-pending.png / m2-flyout-active.png）
 
+**任务栏挂件**（v0.6.0，设计借鉴 [BatteryHub](https://github.com/ferloom/Wireless-Device-Battery-Monitor)）：通知区域左侧的胶囊条，每个正在发声的输出端点一个「环形电平 + 短名」小挂件，左键开浮窗 / 右键菜单；会避开 BatteryHub 等其他任务栏挂件。
+
+![任务栏挂件](docs/v060-strip-taskbar.png)
+
+![任务栏挂件放大](docs/v060-strip-zoom.png)
+
 ## 快速开始
 
 **方式一：安装包（推荐）**
 
 ```text
-dist\installer\AudioRouter-Setup-0.5.0.exe
+dist\installer\AudioRouter-Setup-0.6.0.exe
 ```
 
 - 按当前用户安装到 `%LOCALAPPDATA%\Programs\AudioRouter`，不需要管理员权限。
 - 安装时默认勾选「开机自启动」（写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\AudioRouter`）；可在安装向导里取消，或之后在托盘右键菜单里切换。
-- 静默安装：`AudioRouter-Setup-0.5.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS=""`（`/TASKS=""` 关闭自启任务）。
+- 静默安装：`AudioRouter-Setup-0.6.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS=""`（`/TASKS=""` 关闭自启任务）。
 - 卸载：Windows 设置 → 应用，或运行安装目录下的 `unins000.exe`。卸载会移除程序、开始菜单快捷方式和自启项；**用户规则/数据（`%LOCALAPPDATA%\AudioRouter`）默认保留**。
 
 **方式二：直接运行发布单文件**
@@ -47,7 +54,7 @@ dist\win-x64\AudioRouter.Tray.exe --show
 dotnet build '05-项目\AudioRouter\AudioRouter.sln' -c Release
 # 自包含单文件发布（约 68 MB）→ dist\win-x64\AudioRouter.Tray.exe
 05-项目\AudioRouter\scripts\publish.ps1
-# 编译 Inno Setup 安装包（需要 ISCC.exe）→ dist\installer\AudioRouter-Setup-0.5.0.exe
+# 编译 Inno Setup 安装包（需要 ISCC.exe）→ dist\installer\AudioRouter-Setup-0.6.0.exe
 & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' '05-项目\AudioRouter\installer\AudioRouter.iss'
 ```
 
@@ -60,6 +67,7 @@ dotnet build '05-项目\AudioRouter\AudioRouter.sln' -c Release
 - **浮窗**（卡片式）：每个应用一张圆角卡片 —— 应用图标 + 名称 + 状态胶囊；**端点选择器**（点开选择目标端点，或「跟随系统默认」）；**清除**（删除规则并取消固定）；**静音图标按钮**（矢量喇叭/静音叉）；**音量滑块** + 百分比；**峰值条**；需要时的状态提示行。失焦 / Esc / 右上角 × 自动隐藏。
 - **主题跟随系统**：按 `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme` 自动选择明/暗配色；系统切换主题时浮窗、设备菜单、托盘菜单实时重涂（监听 `WM_SETTINGCHANGE`）。测试/截图可用环境变量 `AUDIOROUTER_THEME=light|dark` 强制主题。
 - **更新**：右键托盘 →「检查更新…」。应用从 GitHub Releases 的最新 `latest.json` 清单比较版本；有新版时弹出说明并确认 → 显示下载进度窗口 → 下载完成后校验 SHA-256 与 PE 子系统 → 自替换 `AudioRouter.Tray.exe` 并自动重启（无需管理员、不弹 cmd）。「自动检查更新」默认开启：启动约 9 秒后检查一次、每 24 小时最多一次，发现新版仅弹托盘气泡提醒（不会自动安装）；可在右键菜单切换开关。
+- **任务栏挂件**（v0.6.0）：通知区域左侧的胶囊条，每个正在发声的输出端点一个「环形电平 + 端点短名」小挂件（最多 3 个 + `+N`），颜色跟随任务栏明暗；自动避开其他任务栏挂件（如 BatteryHub）；任务栏自动隐藏 / 全屏应用 / 竖排任务栏时自动隐藏。左键挂件打开浮窗，右键打开托盘菜单；右键菜单「任务栏挂件」可开关（`settings.json` 的 `showTaskbarWidget`，默认 `true`）。
 - 浮窗可见时每 350ms 主动刷新快照（峰值条、状态）；隐藏时由事件唤醒 + 兜底轮询。
 
 ## 目录结构
@@ -70,9 +78,11 @@ dotnet build '05-项目\AudioRouter\AudioRouter.sln' -c Release
 ├─ M0-验证记录.md / M1-验证记录.md / M2-验证记录.md / M3-验证记录.md
 ├─ AudioRouter.sln
 ├─ docs\                         界面截图
-├─ dist\                         发布产物（win-x64\AudioRouter.Tray.exe、installer\AudioRouter-Setup-0.5.0.exe）
+├─ dist\                         发布产物（win-x64\AudioRouter.Tray.exe、installer\AudioRouter-Setup-0.6.0.exe）
 ├─ scripts\publish.ps1           自包含单文件发布脚本
-├─ scripts\release.ps1           发布：构建 + 安装包 + dist\latest.json（含 sha256/size/URL）
+├─ scripts\release.ps1           发布：构建 + 代码签名 + 安装包 + dist\latest.json（含 sha256/size/URL）
+├─ scripts\sign.ps1              Authenticode 签名（SHA-256 + 时间戳）并校验 Valid
+├─ scripts\create-signing-cert.ps1  创建/复用自签名代码签名证书、导出公钥 .cer、加入本机信任
 ├─ installer\AudioRouter.iss     Inno Setup 6 安装脚本（按当前用户）
 ├─ M0-Spike\                     M0 验证用控制台程序（保留用于复现/试验）
 ├─ src\
@@ -89,7 +99,7 @@ dotnet build '05-项目\AudioRouter\AudioRouter.sln' -c Release
 │  │   ├─ UpdateService.cs       更新清单拉取、版本比较、下载、SHA-256 / PE 校验
 │  │   └─ Elevation.cs           提权检测
 │  ├─ AudioRouter.Cli\           命令行 + 无界面 daemon
-│  └─ AudioRouter.Tray\          托盘 + 浮窗 + 内嵌引擎宿主（WinForms；Theme.cs 明/暗主题，AppListPanel 卡片列表，UpdateProgressForm 更新进度）
+│  └─ AudioRouter.Tray\          托盘 + 浮窗 + 内嵌引擎宿主（WinForms；Theme.cs 明/暗主题，AppListPanel 卡片列表，UpdateProgressForm 更新进度，TaskbarStrip.cs 任务栏挂件）
 └─ .ref\src\winappaudiorouter\   参考实现源码副本（MIT）
 ```
 
@@ -128,7 +138,7 @@ $cli = '05-项目\AudioRouter\src\AudioRouter.Cli\bin\Release\net8.0\AudioRouter
 | 文件 | 说明 |
 |---|---|
 | `rules.json` | 规则表：`appKey -> { endpointId, endpointName, displayName, updatedAt }`，原子写 |
-| `settings.json` | 应用设置：`hintShown`、`autoCheckUpdates`（默认 true）、`lastUpdateCheck` |
+| `settings.json` | 应用设置：`hintShown`、`autoCheckUpdates`（默认 true）、`lastUpdateCheck`、`showTaskbarWidget`（默认 true） |
 | `updates\` | 更新下载目录（`AudioRouter-<版本>.exe`，替换前校验 SHA-256；更新后可删） |
 | `status.json` | 引擎每轮协调后的 `ReconcileReport` 快照（UI 数据源） |
 | `daemon.pid` | 当前引擎进程 pid（Tray 或 CLI daemon；强杀可能残留，下次启动覆盖） |
@@ -174,15 +184,16 @@ $cli = '05-项目\AudioRouter\src\AudioRouter.Cli\bin\Release\net8.0\AudioRouter
 - 多会话应用：浮窗的音量/静音/峰值只控制主会话（优先 Active，否则第一个）。
 - 浮窗 SystemAware DPI（按启动时系统 DPI 缩放），跨显示器不同缩放不动态重排；Win11 下窗口圆角由 DWM 提供（Win10 为直角）。
 - 主题实时切换依赖收到 `WM_SETTINGCHANGE`；若个别环境未广播，重新打开浮窗时也会重新读取并应用。
-- 安装向导目前是英文（Inno `Default.isl`）；安装包与单文件 exe **未代码签名**，SmartScreen 可能提示。更新包完整性由清单 SHA-256 校验（清单经 HTTPS 从 GitHub Releases 获取）。
+- 安装向导目前是英文（Inno `Default.isl`）。安装包与单文件 exe 已用**自签名代码签名证书**（`CN=AudioRouter Dev, O=AdaJyao`，公钥证书 `installer\AudioRouter-CodeSign.cer`，同时随安装包放到安装目录）签名，本机信任后签名状态 Valid；但该证书不在其他机器的受信任根中，SmartScreen 仍可能提示“未知发布者”——需先信任 `.cer`（`certutil -user -addstore Root AudioRouter-CodeSign.cer` 与 `certutil -user -addstore TrustedPublisher AudioRouter-CodeSign.cer`，或双击 → 安装证书 → 受信任的根证书颁发机构 / 受信任的发布者）。更新包完整性另有清单 SHA-256 校验（清单经 HTTPS 从 GitHub Releases 获取）。
+- 任务栏挂件仅自动停靠在主显示器横向任务栏（未枚举副显示器任务栏、不支持鼠标拖动/悬停卡片）；对其他任务栏挂件的自动避让是经验式的（可见顶层窗口 + 任务栏非常规子窗口）。
 - 自包含单文件约 68 MB；可 `scripts\publish.ps1 -FrameworkDependent` 减小体积但需已安装 .NET 8 Desktop Runtime。
 - 更新需要当前 exe 所在目录可写（按用户安装的 `%LOCALAPPDATA%\Programs\AudioRouter` 可写；若便携版放在只读目录会提示手动运行已下载的更新文件）。更新清单地址可用环境变量 `AUDIOROUTER_UPDATE_URL` 覆盖（自建源/测试）。
-- 自动检查只提醒不自动安装；旧版（≤0.4.x）无更新功能，需手动安装一次 0.5.0，之后可应用内更新。
+- 自动检查只提醒不自动安装；旧版（≤0.4.x）没有更新功能，需手动安装一次 0.5.0+，之后可应用内更新（0.6.0 起自带任务栏挂件与代码签名）。
 - 托盘右键菜单各项（关于/打开数据目录/如何显示/自启切换）未逐项自动点击验证（菜单窗口出现已验证；自启逻辑通过 CLI 与注册表验证）。
 - daemon 默认轮询间隔可调（事件生效时至少 2s 兜底）。
 - 本机为提权会话时直接用工作区路径的 exe 写 TEMP/运行安装器可能被会话沙箱拒绝（环境机制）；测试统一复制到 TEMP 下执行。
 
 ## 路线图
 
-- 贴边迷你条（可选）、`IAudioSessionEvents` 逐会话事件、中文安装向导、代码签名。
+- 任务栏挂件拖动 / 副显示器任务栏 / 悬停卡片、`IAudioSessionEvents` 逐会话事件、中文安装向导。
 - 虚拟音频设备 + 用户态转发（强制路由、多路同时输出、单端点多声道拆分）。

@@ -9,6 +9,7 @@ public sealed class AppSettings
     public bool HintShown { get; set; }
     public bool AutoCheckUpdates { get; set; } = true;
     public string? LastUpdateCheck { get; set; }
+    public bool ShowTaskbarWidget { get; set; } = true;
 }
 
 public static class SettingsStore

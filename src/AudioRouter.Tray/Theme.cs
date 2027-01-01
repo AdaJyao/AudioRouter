@@ -36,6 +36,21 @@ internal sealed class Theme
         return SystemPrefersLight();
     }
 
+    /// <summary>任务栏挂件配色跟随“Windows 模式”（SystemUsesLightTheme），与任务栏本身颜色一致。</summary>
+    public static bool TaskbarPrefersLight()
+    {
+        string? forced = Environment.GetEnvironmentVariable("AUDIOROUTER_THEME");
+        if (string.Equals(forced, "light", StringComparison.OrdinalIgnoreCase)) return true;
+        if (string.Equals(forced, "dark", StringComparison.OrdinalIgnoreCase)) return false;
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", writable: false);
+            if (key?.GetValue("SystemUsesLightTheme") is int v) return v != 0;
+        }
+        catch { }
+        return SystemPrefersLight();
+    }
+
     public static Theme Resolve() => Build(PreferLight());
 
     public static Theme Build(bool light)

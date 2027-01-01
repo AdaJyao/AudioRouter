@@ -1,5 +1,6 @@
-# 发布脚本：读取 csproj 版本 → 自包含单文件发布 → Inno 安装包 → 生成 dist\latest.json（供应用内更新检查）
+# 发布脚本：读取 csproj 版本 → 自包含单文件发布 → 代码签名(便携 exe) → Inno 安装包 → 代码签名(安装包) → dist\latest.json
 # 用法：pwsh -File scripts\release.ps1 -Notes "更新说明"
+# 前置：已运行 scripts\create-signing-cert.ps1（CurrentUser\My 中有 AudioRouter 代码签名证书）
 param(
     [string]$Notes = '',
     [string]$Repo = 'AdaJyao/AudioRouter',
@@ -26,16 +27,22 @@ if (-not $SkipBuild) {
     if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE) { throw "publish failed ($LASTEXITCODE)" }
 }
 
+$dist = Join-Path $root 'dist'
+$portable = Join-Path $dist 'win-x64\AudioRouter.Tray.exe'
+if (-not (Test-Path $portable)) { throw "missing $portable" }
+$signScript = Join-Path $root 'scripts\sign.ps1'
+& $signScript -Path $portable | Out-Host
+if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE) { throw "sign portable exe failed ($LASTEXITCODE)" }
+
 $iscc = @('C:\Program Files (x86)\Inno Setup 6\ISCC.exe', 'C:\Program Files\Inno Setup 6\ISCC.exe') | Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $iscc) { throw 'ISCC.exe (Inno Setup 6) not found' }
 & $iscc $iss | Out-Host
 if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE) { throw "ISCC failed ($LASTEXITCODE)" }
 
-$dist = Join-Path $root 'dist'
-$portable = Join-Path $dist 'win-x64\AudioRouter.Tray.exe'
 $setup = Join-Path $dist "installer\AudioRouter-Setup-$ver.exe"
-if (-not (Test-Path $portable)) { throw "missing $portable" }
 if (-not (Test-Path $setup)) { throw "missing $setup" }
+& $signScript -Path $setup | Out-Host
+if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE) { throw "sign installer failed ($LASTEXITCODE)" }
 
 $base = "https://github.com/$Repo/releases/download/v$ver"
 $manifest = [ordered]@{

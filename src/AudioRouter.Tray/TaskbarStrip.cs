@@ -1,0 +1,485 @@
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows.Forms;
+
+namespace AudioRouter.Tray;
+
+/// <summary>
+/// 任务栏挂件条带（设计借鉴 BatteryHub：设备小挂件直接画在任务栏上、通知区域左侧）：
+/// 顶置分层弹窗（WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST，owner = Shell_TrayWnd），
+/// 用 UpdateLayeredWindow 逐像素 alpha 绘制：每个正在发声的输出端点一个小挂件 = 环形电平 + 端点短名。
+/// 左键打开浮窗，右键打开托盘菜单；任务栏自动隐藏 / 全屏应用 / 竖排任务栏时整体隐藏。
+/// </summary>
+internal sealed class TaskbarStrip : IDisposable
+{
+    public sealed record Widget(string Label, float Level);
+
+    private readonly record struct TaskbarDock(IntPtr TaskbarHwnd, Rectangle TaskbarRect, Rectangle TrayRect);
+
+    private const string ClassName = "AudioRouter.TaskbarStrip";
+    private const uint WS_POPUP = 0x80000000;
+    private const uint WS_EX_LAYERED = 0x00080000, WS_EX_TOOLWINDOW = 0x00000080, WS_EX_TOPMOST = 0x00000008, WS_EX_NOACTIVATE = 0x08000000;
+    private const uint SWP_NOSIZE = 0x0001, SWP_NOMOVE = 0x0002, SWP_NOACTIVATE = 0x0010, SWP_SHOWWINDOW = 0x0040;
+    private const int SW_HIDE = 0;
+    private const uint WM_DESTROY = 0x0002, WM_MOUSEACTIVATE = 0x0021, WM_LBUTTONUP = 0x0202, WM_RBUTTONUP = 0x0205, WM_NCDESTROY = 0x0082;
+    private const uint ULW_ALPHA = 2;
+    private static readonly IntPtr HwndTopmost = new(-1);
+
+    private delegate IntPtr WndProcDelegate(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct WNDCLASSEXW
+    {
+        public uint cbSize, style;
+        public IntPtr lpfnWndProc;
+        public int cbClsExtra, cbWndExtra;
+        public IntPtr hInstance, hIcon, hCursor, hbrBackground;
+        public string? lpszMenuName;
+        public string lpszClassName;
+        public IntPtr hIconSm;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct POINT { public int X, Y; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SIZE { public int Cx, Cy; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT { public int Left, Top, Right, Bottom; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BLENDFUNCTION { public byte BlendOp, BlendFlags, SourceConstantAlpha, AlphaFormat; }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern ushort RegisterClassExW(ref WNDCLASSEXW wc);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr CreateWindowExW(uint exStyle, string className, string? windowName, uint style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr hInstance, IntPtr lpParam);
+    [DllImport("user32.dll")] private static extern bool DestroyWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int cmd);
+    [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+    [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool IsWindow(IntPtr hWnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr DefWindowProcW(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindowW(string? className, string? windowName);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string? className, string? windowName);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
+    [DllImport("user32.dll")] private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+    [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr hWnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassNameW(IntPtr hWnd, StringBuilder sb, int max);
+    [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref POINT pptDst, ref SIZE psize, IntPtr hdcSrc, ref POINT pptSrc, int crKey, ref BLENDFUNCTION pblend, uint dwFlags);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr LoadCursorW(IntPtr hInstance, IntPtr cursor);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr GetModuleHandleW(string? name);
+
+    private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")]
+    private static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);
+    [DllImport("user32.dll")]
+    private static extern bool EnumChildWindows(IntPtr parent, EnumWindowsProc cb, IntPtr lParam);
+    [DllImport("gdi32.dll", SetLastError = true)]
+    private static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteDC(IntPtr hdc);
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr SelectObject(IntPtr hdc, IntPtr obj);
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteObject(IntPtr obj);
+
+    private static readonly HashSet<string> SystemTrayClasses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "TrayNotifyWnd", "ReBarWindow32", "Start", "SearchBox", "TrayClockWClass", "ClockButton",
+        "Windows.UI.Core.CoreWindow", "Windows.UI.Composition.DesktopWindowContentBridge",
+        "ShellExperienceHost", "InputSwitchWnd", "MSCTFIME UI", "IME", "ForegroundStaging",
+        "ShellHandwritingCanvas", "CEF-OSC-WIDGET", "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd",
+        "ApplicationManager_DesktopShellWindow", "XamlExplorerHostIslandWindow", "SysShadow",
+    };
+
+    private static readonly object ClassGate = new();
+    private static bool _classRegistered;
+    private static WndProcDelegate? _staticProc;
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<IntPtr, TaskbarStrip> Instances = new();
+
+    private readonly Action _leftClick;
+    private readonly Action _rightClick;
+    private IntPtr _hwnd;
+    private IntPtr _owner;
+    private bool _disposed;
+    private bool _loggedFail;
+    private bool _loggedShown;
+
+    public TaskbarStrip(Action leftClick, Action rightClick)
+    {
+        _leftClick = leftClick;
+        _rightClick = rightClick;
+    }
+
+    private static void EnsureClass()
+    {
+        lock (ClassGate)
+        {
+            if (_classRegistered) return;
+            _staticProc = StaticWndProc;
+            var wc = new WNDCLASSEXW
+            {
+                cbSize = (uint)Marshal.SizeOf<WNDCLASSEXW>(),
+                style = 0,
+                lpfnWndProc = Marshal.GetFunctionPointerForDelegate(_staticProc),
+                hInstance = GetModuleHandleW(null),
+                hCursor = LoadCursorW(IntPtr.Zero, new IntPtr(32649)), // IDC_HAND
+                lpszClassName = ClassName,
+            };
+            ushort atom = RegisterClassExW(ref wc);
+            if (atom == 0 && Marshal.GetLastWin32Error() != 1410 /* ERROR_CLASS_ALREADY_EXISTS */) return;
+            _classRegistered = true;
+        }
+    }
+
+    private static IntPtr StaticWndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
+    {
+        if (Instances.TryGetValue(hWnd, out var self)) return self.WndProc(hWnd, msg, wParam, lParam);
+        return DefWindowProcW(hWnd, msg, wParam, lParam);
+    }
+
+    private IntPtr WndProc(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam)
+    {
+        switch (msg)
+        {
+            case WM_MOUSEACTIVATE:
+                return new IntPtr(3); // MA_NOACTIVATE
+            case WM_LBUTTONUP:
+                try { _leftClick(); } catch { }
+                return IntPtr.Zero;
+            case WM_RBUTTONUP:
+                try { _rightClick(); } catch { }
+                return IntPtr.Zero;
+            case WM_DESTROY:
+                if (_owner == hWnd) _owner = IntPtr.Zero;
+                break;
+            case WM_NCDESTROY:
+                Instances.TryRemove(hWnd, out _);
+                if (_hwnd == hWnd) _hwnd = IntPtr.Zero;
+                break;
+        }
+        return DefWindowProcW(hWnd, msg, wParam, lParam);
+    }
+
+    private void EnsureWindow(IntPtr taskbarHwnd)
+    {
+        if (_hwnd != IntPtr.Zero && IsWindow(_hwnd) && _owner == taskbarHwnd) return;
+        DestroyWindowSafe();
+        EnsureClass();
+        if (!_classRegistered) return;
+        _owner = taskbarHwnd;
+        _hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST, ClassName, "", WS_POPUP, 0, 0, 1, 1, taskbarHwnd, IntPtr.Zero, GetModuleHandleW(null), IntPtr.Zero);
+        if (_hwnd != IntPtr.Zero) Instances[_hwnd] = this;
+    }
+
+    private void DestroyWindowSafe()
+    {
+        if (_hwnd != IntPtr.Zero)
+        {
+            try { if (IsWindow(_hwnd)) DestroyWindow(_hwnd); } catch { }
+            Instances.TryRemove(_hwnd, out _);
+            _hwnd = IntPtr.Zero;
+            _owner = IntPtr.Zero;
+        }
+    }
+
+    public void Hide()
+    {
+        try
+        {
+            if (_hwnd != IntPtr.Zero && IsWindow(_hwnd) && IsWindowVisible(_hwnd)) ShowWindow(_hwnd, SW_HIDE);
+        }
+        catch { }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        try { DestroyWindowSafe(); } catch { }
+    }
+
+    /// <summary>端点短名：去掉「扬声器 (…)/Speaker (…)/Headphone (…)」前缀，过长截断。</summary>
+    public static string ShortName(string? fullName)
+    {
+        string s = (fullName ?? "").Trim();
+        if (s.Length == 0) return "音频";
+        int p = s.IndexOf('(');
+        if (p > 0)
+        {
+            string head = s[..p].Trim();
+            if (head is "扬声器" or "Speaker" or "Headphone" or "耳机" or "显示器" or "扬声器（")
+                s = s[(p + 1)..].TrimEnd(')', ' ', '）');
+        }
+        if (string.IsNullOrWhiteSpace(s)) s = (fullName ?? "音频").Trim();
+        if (s.Length > 11) s = s[..10] + "…";
+        return s;
+    }
+
+    /// <summary>获取任务栏停靠几何；任务栏不可用（竖排/自动隐藏/全屏应用）时返回 false。</summary>
+    public static bool TryGetDock(out IntPtr taskbarHwnd, out Rectangle taskbar, out Rectangle tray, out float scale)
+    {
+        taskbarHwnd = IntPtr.Zero;
+        taskbar = Rectangle.Empty;
+        tray = Rectangle.Empty;
+        scale = 1f;
+        try
+        {
+            IntPtr tb = FindWindowW("Shell_TrayWnd", null);
+            if (tb == IntPtr.Zero || !IsWindowVisible(tb)) return false;
+            if (!GetWindowRect(tb, out RECT r)) return false;
+            var rect = Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+            if (rect.Width <= 0 || rect.Height <= 0 || rect.Height > rect.Width) return false; // 仅横向任务栏
+
+            var screen = Screen.FromRectangle(rect);
+            if (rect.IntersectsWith(screen.WorkingArea)) return false; // 自动隐藏 / 滑出屏幕
+
+            IntPtr fg = GetForegroundWindow();
+            if (fg != IntPtr.Zero && GetWindowRect(fg, out RECT fr))
+            {
+                var fgRect = Rectangle.FromLTRB(fr.Left, fr.Top, fr.Right, fr.Bottom);
+                if (fgRect.Contains(screen.Bounds))
+                {
+                    GetWindowThreadProcessId(fg, out uint fgPid);
+                    bool ours = fgPid == (uint)Environment.ProcessId;
+                    var sb = new StringBuilder(64);
+                    GetClassNameW(fg, sb, sb.Capacity);
+                    string cls = sb.ToString();
+                    bool shell = cls is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "ApplicationManager_DesktopShellWindow" or "ForegroundStaging";
+                    if (!ours && !shell) return false;
+                }
+            }
+
+            IntPtr trayHwnd = FindWindowExW(tb, IntPtr.Zero, "TrayNotifyWnd", null);
+            if (trayHwnd != IntPtr.Zero && GetWindowRect(trayHwnd, out RECT tr) && tr.Right > tr.Left && tr.Bottom > tr.Top)
+                tray = Rectangle.FromLTRB(tr.Left, tr.Top, tr.Right, tr.Bottom);
+
+            uint dpi = GetDpiForWindow(tb);
+            scale = dpi > 0 ? dpi / 96f : 1f;
+            taskbarHwnd = tb;
+            taskbar = rect;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public void Render(IReadOnlyList<Widget> widgets, IntPtr taskbarHwnd, Rectangle taskbar, Rectangle tray, float scale, bool light)
+    {
+        if (_disposed || widgets.Count == 0) { Hide(); return; }
+        EnsureWindow(taskbarHwnd);
+        if (_hwnd == IntPtr.Zero) { TrayLog.Write("strip: CreateWindowEx failed err=" + Marshal.GetLastWin32Error()); return; }
+
+        float s = Math.Max(0.75f, scale);
+        var t = Theme.Build(light);
+
+        float fsPx = MathF.Round(12.5f * s);
+        using var font = new Font("Microsoft YaHei UI", fsPx, FontStyle.Bold, GraphicsUnit.Pixel);
+        using var sf = new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.None };
+        int padX = (int)Math.Round(12 * s);
+        int ringD = (int)Math.Round(15 * s);
+        int ringGap = (int)Math.Round(6 * s);
+        int itemGap = (int)Math.Round(14 * s);
+        float ringTh = Math.Max(2f, 2.2f * s);
+
+        var widths = new float[widgets.Count];
+        using (var mb = new Bitmap(1, 1))
+        using (var mg = Graphics.FromImage(mb))
+        {
+            for (int i = 0; i < widgets.Count; i++)
+                widths[i] = mg.MeasureString(widgets[i].Label, font, 2000, sf).Width;
+        }
+        float totalText = 0f;
+        foreach (var w in widths) totalText += w;
+        int width = padX * 2 + widgets.Count * (ringD + ringGap) + (widgets.Count - 1) * itemGap + (int)Math.Ceiling(totalText);
+        int height = (int)Math.Round(28 * s);
+        int maxH = taskbar.Height - (int)Math.Round(14 * s);
+        if (maxH >= (int)Math.Round(16 * s) && height > maxH) height = maxH;
+
+        int rightEdge = tray.Width > 0 ? tray.Left : taskbar.Right - (int)Math.Round(230 * s);
+        int x = rightEdge - width - (int)Math.Round(8 * s);
+        int y = taskbar.Top + (taskbar.Height - height) / 2;
+        x = AvoidOverlap(taskbarHwnd, taskbar, x, y, width, height, (int)Math.Round(8 * s));
+        if (x < taskbar.Left + 2) { Hide(); return; }
+
+        using var bmp = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
+        using var g = Graphics.FromImage(bmp);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        g.Clear(Color.Transparent);
+
+        using (var path = RoundedPath(0, 0, width, height, height / 2f))
+        {
+            var bgColor = light ? Color.FromArgb(240, 250, 250, 252) : Color.FromArgb(240, 30, 31, 37);
+            using (var bg = new SolidBrush(bgColor)) g.FillPath(bg, path);
+            using var border = new Pen(light ? Color.FromArgb(60, 0, 0, 0) : Color.FromArgb(60, 255, 255, 255), Math.Max(1f, MathF.Round(s)));
+            g.DrawPath(border, path);
+        }
+
+        int cx = padX;
+        for (int i = 0; i < widgets.Count; i++)
+        {
+            var w = widgets[i];
+            float ringTop = (height - ringD) / 2f;
+            var ringRect = new RectangleF(cx, ringTop, ringD, ringD);
+            var trackColor = light ? Color.FromArgb(0xCF, 0xD5, 0xDF) : Color.FromArgb(0x49, 0x4C, 0x5A);
+            using (var trackPen = new Pen(trackColor, ringTh))
+                g.DrawEllipse(trackPen, ringRect.X + ringTh / 2, ringRect.Y + ringTh / 2, ringD - ringTh, ringD - ringTh);
+            float lvl = Math.Clamp(w.Level, 0f, 1f);
+            if (lvl > 0.004f)
+            {
+                float vis = MathF.Sqrt(lvl);
+                using var fillPen = new Pen(t.PeakFill, ringTh) { StartCap = LineCap.Round, EndCap = LineCap.Round };
+                g.DrawArc(fillPen, ringRect.X + ringTh / 2, ringRect.Y + ringTh / 2, ringD - ringTh, ringD - ringTh, -90f, 359.9f * vis);
+            }
+            float textH = g.MeasureString(w.Label, font, 2000, sf).Height;
+            using (var tb = new SolidBrush(t.Text))
+                g.DrawString(w.Label, font, tb, cx + ringD + ringGap, (height - textH) / 2f, sf);
+            cx += ringD + ringGap + (int)Math.Ceiling(widths[i]) + itemGap;
+        }
+
+        if (Environment.GetEnvironmentVariable("AUDIOROUTER_STRIP_DEBUG") == "1")
+        {
+            try { bmp.Save(Path.Combine(AudioRouter.Core.RulesStore.DataDir, "strip-debug.png"), ImageFormat.Png); } catch { }
+        }
+        Push(bmp, x, y, width, height);
+    }
+
+    private void Push(Bitmap bmp, int x, int y, int width, int height)
+    {
+        IntPtr screenDc = GetDC(IntPtr.Zero);
+        IntPtr memDc = CreateCompatibleDC(screenDc);
+        IntPtr hBmp = IntPtr.Zero;
+        IntPtr old = IntPtr.Zero;
+        bool ulwOk = false;
+        try
+        {
+            hBmp = bmp.GetHbitmap(Color.FromArgb(0));
+            old = SelectObject(memDc, hBmp);
+            var ptDst = new POINT { X = x, Y = y };
+            var ptSrc = new POINT { X = 0, Y = 0 };
+            var size = new SIZE { Cx = width, Cy = height };
+            var blend = new BLENDFUNCTION { BlendOp = 0, BlendFlags = 0, SourceConstantAlpha = 255, AlphaFormat = 1 };
+            ulwOk = UpdateLayeredWindow(_hwnd, screenDc, ref ptDst, ref size, memDc, ref ptSrc, 0, ref blend, ULW_ALPHA);
+            if (!ulwOk)
+            {
+                int err = Marshal.GetLastWin32Error();
+                if (!_loggedFail) { _loggedFail = true; TrayLog.Write($"strip: UpdateLayeredWindow failed err={err} hwnd={_hwnd} pos={x},{y} size={width}x{height}"); }
+            }
+        }
+        finally
+        {
+            if (old != IntPtr.Zero) SelectObject(memDc, old);
+            if (hBmp != IntPtr.Zero) DeleteObject(hBmp);
+            if (memDc != IntPtr.Zero) DeleteDC(memDc);
+            ReleaseDC(IntPtr.Zero, screenDc);
+        }
+        if (!IsWindowVisible(_hwnd))
+            SetWindowPos(_hwnd, HwndTopmost, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        if (!_loggedShown)
+        {
+            _loggedShown = true;
+            TrayLog.Write($"strip: first show ulwOk={ulwOk} visible={IsWindowVisible(_hwnd)} pos={x},{y} size={width}x{height}");
+        }
+    }
+
+    /// <summary>避开任务栏上已有的其他挂件（BatteryHub 等：任务栏子窗口 / 其他置顶窗口），向左顺延。</summary>
+    private static int AvoidOverlap(IntPtr taskbarHwnd, Rectangle taskbar, int x, int y, int width, int height, int gap)
+    {
+        var occupied = new List<Rectangle>();
+        uint myPid = (uint)Environment.ProcessId;
+        try
+        {
+            EnumWindows((h, _) =>
+            {
+                try
+                {
+                    if (!IsWindowVisible(h)) return true;
+                    GetWindowThreadProcessId(h, out uint pid);
+                    if (pid == myPid) return true;
+                    var sb = new StringBuilder(64); GetClassNameW(h, sb, sb.Capacity); string cls = sb.ToString();
+                    if (SystemTrayClasses.Contains(cls)) return true;
+                    if (!GetWindowRect(h, out RECT r)) return true;
+                    var rect = Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+                    if (rect.Bottom <= taskbar.Top || rect.Top >= taskbar.Bottom) return true;
+                    if (rect.Width < 24 || rect.Height < 12 || rect.Width >= taskbar.Width) return true;
+                    occupied.Add(rect);
+                }
+                catch { }
+                return true;
+            }, IntPtr.Zero);
+
+            EnumChildWindows(taskbarHwnd, (h, _) =>
+            {
+                try
+                {
+                    if (!IsWindowVisible(h)) return true;
+                    var sb = new StringBuilder(64); GetClassNameW(h, sb, sb.Capacity); string cls = sb.ToString();
+                    if (SystemTrayClasses.Contains(cls)) return true;
+                    if (!GetWindowRect(h, out RECT r)) return true;
+                    var rect = Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+                    if (rect.Bottom <= taskbar.Top || rect.Top >= taskbar.Bottom) return true;
+                    if (rect.Width < 40 || rect.Height < taskbar.Height * 0.5 || rect.Width > taskbar.Width * 0.8) return true;
+                    occupied.Add(rect);
+                }
+                catch { }
+                return true;
+            }, IntPtr.Zero);
+        }
+        catch
+        {
+            return x;
+        }
+
+        for (int iter = 0; iter < 4 && occupied.Count > 0; iter++)
+        {
+            var cand = new Rectangle(x, y, width, height);
+            Rectangle? hit = null;
+            foreach (var o in occupied)
+            {
+                if (!o.IntersectsWith(cand)) continue;
+                if (hit == null || o.Left < hit.Value.Left) hit = o;
+            }
+            if (hit == null) break;
+            int nx = hit.Value.Left - gap - width;
+            x = nx;
+            if (x < taskbar.Left + 2) break;
+        }
+        return x;
+    }
+
+    private static GraphicsPath RoundedPath(float x, float y, float w, float h, float radius)
+    {
+        var p = new GraphicsPath();
+        float d = Math.Min(radius * 2f, Math.Min(w, h));
+        if (d <= 1f)
+        {
+            p.AddRectangle(new RectangleF(x, y, w, h));
+            return p;
+        }
+        p.AddArc(x, y, d, d, 180, 90);
+        p.AddArc(x + w - d, y, d, d, 270, 90);
+        p.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+        p.AddArc(x, y + h - d, d, d, 90, 90);
+        p.CloseFigure();
+        return p;
+    }
+}

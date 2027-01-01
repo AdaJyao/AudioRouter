@@ -3,7 +3,7 @@
 ; 前置：先运行 scripts\publish.ps1 生成 dist\win-x64\AudioRouter.Tray.exe
 ; 说明：按当前用户安装（PrivilegesRequired=lowest），默认目录 %LOCALAPPDATA%\Programs\AudioRouter
 #define MyAppName "AudioRouter"
-#define MyAppVersion "0.5.0"
+#define MyAppVersion "0.6.0"
 #define MyAppExeName "AudioRouter.Tray.exe"
 
 [Setup]
@@ -25,7 +25,7 @@ SolidCompression=yes
 WizardStyle=modern
 AppMutex=Local\AudioRouter.Tray
 UninstallDisplayName={#MyAppName} {#MyAppVersion}
-VersionInfoVersion=0.5.0.0
+VersionInfoVersion=0.6.0.0
 VersionInfoProductName=AudioRouter
 VersionInfoDescription=AudioRouter Setup
 
@@ -39,6 +39,7 @@ Name: "desktopicon"; Description: "创建桌面快捷方式"; GroupDescription: 
 [Files]
 Source: "..\dist\win-x64\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\installer\AudioRouter-CodeSign.cer"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
