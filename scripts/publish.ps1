@@ -1,4 +1,8 @@
 # 发布 AudioRouter.Tray 为 win-x64 单文件；默认自包含（无需预装 .NET），加 -FrameworkDependent 可减小体积。
+# 注意：单文件若要“零自解压”启动，不能把运行时原生库打进 bundle 由 host 解压到 %TEMP%\.net：
+#   - Tray csproj 的 RemoveUnusedWpfNativeLibraries 目标移除了 5 个未用到的 WPF 原生库（wpfgfx/PresentationNative/PenImc/D3DCompiler/vcruntime140_cor3）；
+#   - IncludeNativeLibrariesForSelfExtract=true 保留给真正需要的原生库，但当前 WinForms 应用没有任何一项需要解压；
+#   - 启动后若 %TEMP% 不可写，Program.cs 中 EnableVisualStyles 的失败已被吞掉（退回经典样式），不会导致打不开。
 param(
     [string]$Configuration = 'Release',
     [string]$Runtime = 'win-x64',

@@ -3,7 +3,7 @@
 ; 前置：先运行 scripts\publish.ps1 生成 dist\win-x64\AudioRouter.Tray.exe
 ; 说明：按当前用户安装（PrivilegesRequired=lowest），默认目录 %LOCALAPPDATA%\Programs\AudioRouter
 #define MyAppName "AudioRouter"
-#define MyAppVersion "0.6.2"
+#define MyAppVersion "0.6.3"
 #define MyAppExeName "AudioRouter.Tray.exe"
 
 [Setup]
@@ -23,9 +23,11 @@ OutputBaseFilename=AudioRouter-Setup-{#MyAppVersion}
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+SetupIconFile=..\assets\AudioRouter.ico
+UninstallDisplayIcon={app}\{#MyAppExeName}
 AppMutex=Local\AudioRouter.Tray
 UninstallDisplayName={#MyAppName} {#MyAppVersion}
-VersionInfoVersion=0.6.2.0
+VersionInfoVersion=0.6.3.0
 VersionInfoProductName=AudioRouter
 VersionInfoDescription=AudioRouter Setup
 

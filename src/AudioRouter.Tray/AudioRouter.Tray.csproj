@@ -7,11 +7,20 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <PlatformTarget>x64</PlatformTarget>
     <NoWarn>$(NoWarn);CA1416</NoWarn>
-    <Version>0.6.2</Version>
+    <Version>0.6.3</Version>
     <AssemblyName>AudioRouter.Tray</AssemblyName>
     <RootNamespace>AudioRouter.Tray</RootNamespace>
+    <ApplicationIcon>..\..\assets\AudioRouter.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\AudioRouter.Core\AudioRouter.Core.csproj" />
+    <!-- 多尺寸应用图标嵌入为资源：托盘图标按当前 DPI 从 ico 里取最合适的尺寸 -->
+    <EmbeddedResource Include="..\..\assets\AudioRouter.ico" LogicalName="AudioRouter.Tray.app.ico" />
   </ItemGroup>
+  <!-- 单文件发布时移除未使用的 WPF 原生库：它们会触发 %TEMP%\.net 自解压，解压目录创建失败时整个 exe 都打不开 -->
+  <Target Name="RemoveUnusedWpfNativeLibraries" AfterTargets="ComputeResolvedFilesToPublishList" Condition="'$(PublishSingleFile)' == 'true'">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(ResolvedFileToPublish.Filename)' == 'D3DCompiler_47_cor3' Or '%(ResolvedFileToPublish.Filename)' == 'PenImc_cor3' Or '%(ResolvedFileToPublish.Filename)' == 'PresentationNative_cor3' Or '%(ResolvedFileToPublish.Filename)' == 'vcruntime140_cor3' Or '%(ResolvedFileToPublish.Filename)' == 'wpfgfx_cor3'" />
+    </ItemGroup>
+  </Target>
 </Project>

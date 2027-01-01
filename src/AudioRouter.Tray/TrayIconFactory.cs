@@ -1,12 +1,38 @@
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Windows.Forms;
 
 namespace AudioRouter.Tray;
 
 internal static class TrayIconFactory
 {
+    private const string AppIconResource = "AudioRouter.Tray.app.ico";
+
+    /// <summary>
+    /// 优先使用嵌入的多尺寸应用图标（assets\AudioRouter.ico，16~256px），按当前 DPI 取托盘尺寸（16/20/24/32）；
+    /// 资源缺失或读取失败时退回运行时矢量绘制，托盘图标保证始终可用。
+    /// </summary>
     public static Icon Create()
+    {
+        try
+        {
+            using var stream = typeof(TrayIconFactory).Assembly.GetManifestResourceStream(AppIconResource);
+            if (stream != null)
+            {
+                int size = Math.Max(16, SystemInformation.SmallIconSize.Width);
+                using var icon = new Icon(stream, new Size(size, size));
+                return (Icon)icon.Clone();
+            }
+        }
+        catch
+        {
+            // 退回下面绘制的图标
+        }
+        return CreateDrawn();
+    }
+
+    private static Icon CreateDrawn()
     {
         using var bmp = new Bitmap(32, 32, PixelFormat.Format32bppArgb);
         using var g = Graphics.FromImage(bmp);

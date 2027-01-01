@@ -13,6 +13,7 @@ Windows 轻量常驻后台的「按应用分配音频输出端点」工具。
 - ✅ UI 重设计（卡片式布局、明/暗双主题并跟随系统，v0.4.0 起）——见 [UI-重设计记录.md](UI-重设计记录.md)
 - ✅ v0.5.0 内置更新（检查更新 / 自动检查 / 下载校验 / 自替换重启）并发布到 GitHub Releases——见 [更新功能与发布记录.md](更新功能与发布记录.md)
 - ✅ v0.6.0 任务栏挂件（借鉴 BatteryHub：通知区域左侧小挂件，自动避让）+ 代码签名（自签名证书）；v0.6.1 挂件透明紧凑化（无底框、悬停高亮）；v0.6.2 默认极简仅环形（端点名可选）——见 [任务栏挂件与代码签名记录.md](任务栏挂件与代码签名记录.md)
+- ✅ v0.6.3 修复单文件打不开（不再依赖 `%TEMP%\.net` 自解压，`EnableVisualStyles` 失败可降级）、设计多尺寸应用图标（exe/托盘/浮窗/安装包）——见 [单文件启动修复与应用图标记录.md](单文件启动修复与应用图标记录.md)
 - ⏳ 后续（可选）：贴边迷你条、逐会话事件、中文安装向导、代码签名、虚拟音频设备（强制路由/多路输出/通道拆分）
 
 | 暗色主题 | 浅色主题 |
@@ -27,17 +28,21 @@ Windows 轻量常驻后台的「按应用分配音频输出端点」工具。
 
 ![任务栏挂件放大](docs/v060-strip-zoom.png)
 
+**应用图标**（v0.6.3 起，`assets\AudioRouter.ico`，16/20/24/32/40/48/64/128/256 多尺寸）：蓝色圆角方形渐变底 + 白色喇叭与声波，外弧两端各一个青色节点（声音被「路由」到两个输出端点）。用于 exe 文件、托盘图标（按 DPI 取尺寸）、开始菜单/桌面快捷方式、安装向导与卸载项。重新生成：`pwsh -File scripts\make-icon.ps1`。
+
+![应用图标预览](docs/app-icon-preview.png)
+
 ## 快速开始
 
 **方式一：安装包（推荐）**
 
 ```text
-dist\installer\AudioRouter-Setup-0.6.2.exe
+dist\installer\AudioRouter-Setup-0.6.3.exe
 ```
 
 - 按当前用户安装到 `%LOCALAPPDATA%\Programs\AudioRouter`，不需要管理员权限。
 - 安装时默认勾选「开机自启动」（写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\AudioRouter`）；可在安装向导里取消，或之后在托盘右键菜单里切换。
-- 静默安装：`AudioRouter-Setup-0.6.2.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS=""`（`/TASKS=""` 关闭自启任务）。
+- 静默安装：`AudioRouter-Setup-0.6.3.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS=""`（`/TASKS=""` 关闭自启任务）。
 - 卸载：Windows 设置 → 应用，或运行安装目录下的 `unins000.exe`。卸载会移除程序、开始菜单快捷方式和自启项；**用户规则/数据（`%LOCALAPPDATA%\AudioRouter`）默认保留**。
 
 **方式二：直接运行发布单文件**
@@ -54,7 +59,7 @@ dist\win-x64\AudioRouter.Tray.exe --show
 dotnet build '05-项目\AudioRouter\AudioRouter.sln' -c Release
 # 自包含单文件发布（约 68 MB）→ dist\win-x64\AudioRouter.Tray.exe
 05-项目\AudioRouter\scripts\publish.ps1
-# 编译 Inno Setup 安装包（需要 ISCC.exe）→ dist\installer\AudioRouter-Setup-0.6.2.exe
+# 编译 Inno Setup 安装包（需要 ISCC.exe）→ dist\installer\AudioRouter-Setup-0.6.3.exe
 & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' '05-项目\AudioRouter\installer\AudioRouter.iss'
 ```
 
@@ -77,9 +82,11 @@ dotnet build '05-项目\AudioRouter\AudioRouter.sln' -c Release
 ├─ README.md
 ├─ M0-验证记录.md / M1-验证记录.md / M2-验证记录.md / M3-验证记录.md
 ├─ AudioRouter.sln
-├─ docs\                         界面截图
-├─ dist\                         发布产物（win-x64\AudioRouter.Tray.exe、installer\AudioRouter-Setup-0.6.2.exe）
-├─ scripts\publish.ps1           自包含单文件发布脚本
+├─ docs\                         界面截图与图标预览（app-icon-preview.png）
+├─ assets\                       应用图标：AudioRouter.ico（多尺寸）、AudioRouter-256.png / -48.png
+├─ dist\                         发布产物（win-x64\AudioRouter.Tray.exe、installer\AudioRouter-Setup-0.6.3.exe）
+├─ scripts\make-icon.ps1         生成多尺寸应用图标（ICO/PNG/预览表）
+├─ scripts\publish.ps1           自包含单文件发布脚本（发布时移除未使用的 WPF 原生库，避免 %TEMP% 自解压）
 ├─ scripts\release.ps1           发布：构建 + 代码签名 + 安装包 + dist\latest.json（含 sha256/size/URL）
 ├─ scripts\sign.ps1              Authenticode 签名（SHA-256 + 时间戳）并校验 Valid
 ├─ scripts\create-signing-cert.ps1  创建/复用自签名代码签名证书、导出公钥 .cer、加入本机信任
@@ -186,12 +193,13 @@ $cli = '05-项目\AudioRouter\src\AudioRouter.Cli\bin\Release\net8.0\AudioRouter
 - 主题实时切换依赖收到 `WM_SETTINGCHANGE`；若个别环境未广播，重新打开浮窗时也会重新读取并应用。
 - 安装向导目前是英文（Inno `Default.isl`）。安装包与单文件 exe 已用**自签名代码签名证书**（`CN=AudioRouter Dev, O=AdaJyao`，公钥证书 `installer\AudioRouter-CodeSign.cer`，同时随安装包放到安装目录）签名，本机信任后签名状态 Valid；但该证书不在其他机器的受信任根中，SmartScreen 仍可能提示“未知发布者”——需先信任 `.cer`（`certutil -user -addstore Root AudioRouter-CodeSign.cer` 与 `certutil -user -addstore TrustedPublisher AudioRouter-CodeSign.cer`，或双击 → 安装证书 → 受信任的根证书颁发机构 / 受信任的发布者）。更新包完整性另有清单 SHA-256 校验（清单经 HTTPS 从 GitHub Releases 获取）。
 - 任务栏挂件仅自动停靠在主显示器横向任务栏（未枚举副显示器任务栏、不支持鼠标拖动/悬停卡片）；对其他任务栏挂件的自动避让是经验式的（可见顶层窗口 + 任务栏非常规子窗口）。
-- 自包含单文件约 68 MB；可 `scripts\publish.ps1 -FrameworkDependent` 减小体积但需已安装 .NET 8 Desktop Runtime。
+- 自包含单文件约 65 MB；可 `scripts\publish.ps1 -FrameworkDependent` 减小体积但需已安装 .NET 8 Desktop Runtime。
+- 单文件启动（v0.6.3 修复）：发布时移除了 5 个未用到的 WPF 原生库（`wpfgfx_cor3` / `PresentationNative_cor3` / `PenImc_cor3` / `D3DCompiler_47_cor3` / `vcruntime140_cor3`），单文件启动不再把原生 DLL 解压到 `%TEMP%\.net\AudioRouter.Tray\<hash>`（解压目录建不出来就会 `Failure processing application bundle` 直接退出）；`Application.EnableVisualStyles()` 在 `%TEMP%` 不可写时会失败，现已容错（退回经典样式），不会再导致打不开。
 - 更新需要当前 exe 所在目录可写（按用户安装的 `%LOCALAPPDATA%\Programs\AudioRouter` 可写；若便携版放在只读目录会提示手动运行已下载的更新文件）。更新清单地址可用环境变量 `AUDIOROUTER_UPDATE_URL` 覆盖（自建源/测试）。
 - 自动检查只提醒不自动安装；旧版（≤0.4.x）没有更新功能，需手动安装一次 0.5.0+，之后可应用内更新（0.6.0 起自带任务栏挂件与代码签名）。
 - 托盘右键菜单各项（关于/打开数据目录/如何显示/自启切换）未逐项自动点击验证（菜单窗口出现已验证；自启逻辑通过 CLI 与注册表验证）。
 - daemon 默认轮询间隔可调（事件生效时至少 2s 兜底）。
-- 本机为提权会话时直接用工作区路径的 exe 写 TEMP/运行安装器可能被会话沙箱拒绝（环境机制）；测试统一复制到 TEMP 下执行。
+- 会话沙箱下直接运行工作区路径 exe 时，写 `%TEMP%` 可能被拒绝（环境机制）；v0.6.3 起单文件启动不再需要写 `%TEMP%`（实测工作区路径直接启动可正常常驻并显示浮窗）。其余涉及安装器/写盘的功能测试仍建议复制到 TEMP 下执行。
 
 ## 路线图
 
