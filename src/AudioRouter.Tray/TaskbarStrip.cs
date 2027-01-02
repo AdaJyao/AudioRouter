@@ -87,6 +87,8 @@ internal sealed class TaskbarStrip : IDisposable
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr hWnd);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetClassNameW(IntPtr hWnd, StringBuilder sb, int max);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetWindowTextW(IntPtr hWnd, StringBuilder sb, int max);
     [DllImport("user32.dll")] private static extern IntPtr SetCapture(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern bool ReleaseCapture();
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT pt);
@@ -130,6 +132,7 @@ internal sealed class TaskbarStrip : IDisposable
     private IntPtr _owner;
     private bool _disposed;
     private bool _loggedShown;
+    private bool _lastPushOk = true; // 上一次 UpdateLayeredWindow 是否成功（失败时写一次日志）
     private bool _hover;
 
     // 拖动 & 位置偏移（相对默认位置的逻辑像素，向左为正）
@@ -347,7 +350,11 @@ internal sealed class TaskbarStrip : IDisposable
                 try { _hoverChanged?.Invoke(false); } catch { }
             }
             _dragXOverride = null;
-            if (_hwnd != IntPtr.Zero && IsWindow(_hwnd) && IsWindowVisible(_hwnd)) ShowWindow(_hwnd, SW_HIDE);
+            if (_hwnd != IntPtr.Zero && IsWindow(_hwnd) && IsWindowVisible(_hwnd))
+            {
+                ShowWindow(_hwnd, SW_HIDE);
+                TrayLog.Write("strip: window hidden (ShowWindow)");
+            }
         }
         catch { }
     }
@@ -378,21 +385,27 @@ internal sealed class TaskbarStrip : IDisposable
 
     /// <summary>获取任务栏停靠几何；任务栏不可用（竖排/自动隐藏/全屏应用）时返回 false。</summary>
     public static bool TryGetDock(out IntPtr taskbarHwnd, out Rectangle taskbar, out Rectangle tray, out float scale)
+        => TryGetDock(out taskbarHwnd, out taskbar, out tray, out scale, out _);
+
+    /// <summary>同上，并给出失败原因（写 ui.log 用，便于定位“小组件不显示”）。</summary>
+    public static bool TryGetDock(out IntPtr taskbarHwnd, out Rectangle taskbar, out Rectangle tray, out float scale, out string reason)
     {
         taskbarHwnd = IntPtr.Zero;
         taskbar = Rectangle.Empty;
         tray = Rectangle.Empty;
         scale = 1f;
+        reason = "ok";
         try
         {
             IntPtr tb = FindWindowW("Shell_TrayWnd", null);
-            if (tb == IntPtr.Zero || !IsWindowVisible(tb)) return false;
-            if (!GetWindowRect(tb, out RECT r)) return false;
+            if (tb == IntPtr.Zero) { reason = "taskbar-not-found"; return false; }
+            if (!IsWindowVisible(tb)) { reason = "taskbar-hidden"; return false; }
+            if (!GetWindowRect(tb, out RECT r)) { reason = "taskbar-rect-failed"; return false; }
             var rect = Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
-            if (rect.Width <= 0 || rect.Height <= 0 || rect.Height > rect.Width) return false; // 仅横向任务栏
+            if (rect.Width <= 0 || rect.Height <= 0 || rect.Height > rect.Width) { reason = "taskbar-vertical"; return false; } // 仅横向任务栏
 
             var screen = Screen.FromRectangle(rect);
-            if (rect.IntersectsWith(screen.WorkingArea)) return false; // 自动隐藏 / 滑出屏幕
+            if (rect.IntersectsWith(screen.WorkingArea)) { reason = "taskbar-autohide-or-sliding"; return false; } // 自动隐藏 / 滑出屏幕
 
             IntPtr fg = GetForegroundWindow();
             if (fg != IntPtr.Zero && GetWindowRect(fg, out RECT fr))
@@ -406,7 +419,13 @@ internal sealed class TaskbarStrip : IDisposable
                     GetClassNameW(fg, sb, sb.Capacity);
                     string cls = sb.ToString();
                     bool shell = cls is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "ApplicationManager_DesktopShellWindow" or "ForegroundStaging";
-                    if (!ours && !shell) return false;
+                    if (!ours && !shell)
+                    {
+                        var tbTitle = new StringBuilder(96);
+                        GetWindowTextW(fg, tbTitle, tbTitle.Capacity);
+                        reason = $"foreground-fullscreen [{cls}] {tbTitle}";
+                        return false;
+                    }
                 }
             }
 
@@ -420,8 +439,9 @@ internal sealed class TaskbarStrip : IDisposable
             taskbar = rect;
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            reason = "dock-error " + ex.Message;
             return false;
         }
     }
@@ -496,7 +516,13 @@ internal sealed class TaskbarStrip : IDisposable
         g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
         g.Clear(Color.Transparent);
 
-        // 平时完全透明（无底框）；仅悬停时显示一层淡高亮，提示可点击
+        // v0.8.2：命中垫层（alpha=1，肉眼不可见）。UpdateLayeredWindow 的逐像素 alpha 窗口按 alpha 做鼠标命中测试：
+        // alpha=0 的透明区域会把鼠标透传给任务栏，导致只有竖条和文字笔画能悬停/点击/拖动；垫一层 alpha=1 让整块小组件都可命中。
+        using (var hitPath = RoundedPath(0, 0, width, height, height / 2f))
+        using (var hitBrush = new SolidBrush(Color.FromArgb(1, 0, 0, 0)))
+            g.FillPath(hitBrush, hitPath);
+
+        // 平时无底框；仅悬停时显示一层淡高亮，提示可点击
         if (_hover)
         {
             using var path = RoundedPath(0, 0, width, height, height / 2f);
@@ -557,6 +583,7 @@ internal sealed class TaskbarStrip : IDisposable
         IntPtr hBmp = IntPtr.Zero;
         IntPtr old = IntPtr.Zero;
         bool ulwOk = false;
+        int ulwErr = 0;
         try
         {
             hBmp = bmp.GetHbitmap(Color.FromArgb(0));
@@ -566,6 +593,7 @@ internal sealed class TaskbarStrip : IDisposable
             var size = new SIZE { Cx = width, Cy = height };
             var blend = new BLENDFUNCTION { BlendOp = 0, BlendFlags = 0, SourceConstantAlpha = 255, AlphaFormat = 1 };
             ulwOk = UpdateLayeredWindow(_hwnd, screenDc, ref ptDst, ref size, memDc, ref ptSrc, 0, ref blend, ULW_ALPHA);
+            if (!ulwOk) ulwErr = Marshal.GetLastWin32Error();
         }
         finally
         {
@@ -574,12 +602,22 @@ internal sealed class TaskbarStrip : IDisposable
             if (memDc != IntPtr.Zero) DeleteDC(memDc);
             ReleaseDC(IntPtr.Zero, screenDc);
         }
-        if (!IsWindowVisible(_hwnd))
+        if (ulwOk != _lastPushOk)
+        {
+            _lastPushOk = ulwOk;
+            TrayLog.Write($"strip: UpdateLayeredWindow ok={ulwOk} err={ulwErr} pos={x},{y} size={width}x{height}");
+        }
+        bool wasVisible = IsWindowVisible(_hwnd);
+        if (!wasVisible)
             SetWindowPos(_hwnd, HwndTopmost, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         if (!_loggedShown)
         {
             _loggedShown = true;
             TrayLog.Write($"strip: first show ulwOk={ulwOk} visible={IsWindowVisible(_hwnd)} pos={x},{y} size={width}x{height}");
+        }
+        else if (!wasVisible)
+        {
+            TrayLog.Write($"strip: shown ulwOk={ulwOk} visible={IsWindowVisible(_hwnd)} pos={x},{y} size={width}x{height}");
         }
     }
 

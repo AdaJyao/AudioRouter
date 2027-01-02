@@ -25,6 +25,7 @@ internal sealed class TrayAppContext : ApplicationContext
     private bool _iconAdded;
     private bool _updateBusy;
     private bool _updating;
+    private string _stripState = ""; // 上次记录的小组件状态（只在变化时写日志，避免刷屏）
     private bool _stripDiagDock;
     private readonly EventWaitHandle _showEvent;
     private RegisteredWaitHandle? _showWait;
@@ -403,17 +404,30 @@ internal sealed class TrayAppContext : ApplicationContext
         catch { }
     }
 
+    /// <summary>记录小组件可见状态（只在状态变化时写日志，便于事后定位“为什么不显示”）。</summary>
+    private void LogStripState(string state)
+    {
+        if (state == _stripState) return;
+        _stripState = state;
+        TrayLog.Write("strip: state " + state);
+    }
+
     private void UpdateTaskbarStrip()
     {
         try
         {
             if (_updating) return;
             var s = SettingsStore.Load();
-            if (!s.ShowTaskbarWidget) { _strip.Hide(); return; }
+            if (!s.ShowTaskbarWidget) { LogStripState("hidden (setting off)"); _strip.Hide(); return; }
             // v0.8.1：小组件回到任务栏（通知区域左侧），跟随任务栏停靠/自动隐藏/全屏隐藏
-            if (!TaskbarStrip.TryGetDock(out IntPtr tb, out var taskbar, out var tray, out float scale)) { _strip.Hide(); return; }
+            if (!TaskbarStrip.TryGetDock(out IntPtr tb, out var taskbar, out var tray, out float scale, out string dockReason))
+            {
+                LogStripState("hidden (" + dockReason + ")");
+                _strip.Hide();
+                return;
+            }
             var report = _host.GetReport();
-            if (report == null) { _strip.Hide(); return; }
+            if (report == null) { LogStripState("hidden (no engine report)"); _strip.Hide(); return; }
 
             // 每个正在发声的输出端点一个挂件：环形电平 + 端点短名（最多 3 个 + “+N”）
             var order = new List<string>();
@@ -450,7 +464,7 @@ internal sealed class TrayAppContext : ApplicationContext
             else
             {
                 var def = report.Endpoints.FirstOrDefault(e => e.IsDefault) ?? report.Endpoints.FirstOrDefault();
-                if (def == null) { _strip.Hide(); return; }
+                if (def == null) { LogStripState("hidden (no output endpoint)"); _strip.Hide(); return; }
                 string dk = def.Id;
                 names[dk] = def.Name;
                 peaks[dk] = 0f;
@@ -473,11 +487,13 @@ internal sealed class TrayAppContext : ApplicationContext
             _strip.SetOffset(s.TaskbarWidgetOffset);
             _strip.SetIconSize(s.TaskbarWidgetSize);
             _strip.Render(widgets, tb, taskbar, tray, scale, Theme.TaskbarPrefersLight());
+            LogStripState("shown (widgets=" + widgets.Count + ", size=" + s.TaskbarWidgetSize + ", labels=" + s.TaskbarWidgetLabels + ", offset=" + s.TaskbarWidgetOffset + ")");
             if (_hoverCard.Visible) _hoverCard.UpdateData(BuildHoverCardData());
         }
         catch (Exception ex)
         {
             TrayLog.Write("strip: update error: " + ex.Message);
+            LogStripState("hidden (update error: " + ex.Message + ")");
             try { _strip.Hide(); } catch { }
         }
     }

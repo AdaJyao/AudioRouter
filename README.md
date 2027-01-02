@@ -24,6 +24,7 @@ Windows 轻量常驻后台的「按应用分配音频输出端点」工具。
 - ✅ v0.7.2 窗口位置固定 + 清晰度：主窗口**可拖动并记住位置**（`mainWindowX/mainWindowY`，每次打开都用同一位置，不再按打开方式跳到不同位置；设置页「重置窗口位置」）；自绘文字全部改用 GDI `TextRenderer`（**ClearType**）、字号取整像素、图标字体改用 **Segoe Fluent Icons**（回退 MDL2），页面/字体/图标更清晰——见 [窗口位置固定与清晰度修复记录.md](窗口位置固定与清晰度修复记录.md)
 - ✅ v0.8.0 小组件改为**桌面自由浮动**（不再贴任务栏/通知区域；可拖到桌面任意位置并记住 `widgetX/widgetY`；全屏应用时自动隐藏）；**右键菜单按 BatteryHub 重做**：圆角卡片 + Segoe Fluent 图标 + 子菜单箭头——仪表板… / 设备 ▸ / 刷新 ▸ / 设置 / 帮助 ▸ / 退出——见 [桌面小组件与右键菜单改造记录.md](桌面小组件与右键菜单改造记录.md)
 - ✅ v0.8.1 纠正 v0.8.0 的误解：**不再显示的是托盘图标**（程序不再向系统托盘添加图标），**任务栏小组件继续显示**在通知区域左侧（自动避让、全屏/自动隐藏时隐藏）；小组件图标重做为**动态音频图标**（4 根圆角竖条约 60ms 一帧随实时电平跳动，静音时低幅静息）；图标大小与 BatteryHub 小挂件相当（默认 20 逻辑像素）并**可设置**：小 16 / 中 20 / 大 24 / 特大 28（`taskbarWidgetSize`）——见 [动态音频小组件与无托盘改造记录.md](动态音频小组件与无托盘改造记录.md)
+- ✅ v0.8.2 排查“小组件不显示”并加固：修复任务栏小组件**透明区域鼠标穿透**（原来只有音频条与文字笔画能命中，悬停高亮/悬停卡片/左键/拖动经常没反应），改为整块圆角区域可命中；`ui.log` 新增 `strip: state shown/hidden (原因)`（设置关闭 / 任务栏不可用 / 前景全屏应用 / 引擎无报告 / 无输出端点 / 更新异常）、`UpdateLayeredWindow` 失败、隐藏与重新显示日志；实测隐藏后 106ms 自动恢复显示——见 [小组件显示修复与命中改造记录.md](小组件显示修复与命中改造记录.md)
 - ⏳ 后续（可选）：贴边迷你条、逐会话事件、中文安装向导、代码签名、虚拟音频设备（强制路由/多路输出/通道拆分）
 
 | 暗色主题 | 浅色主题 |
@@ -32,7 +33,7 @@ Windows 轻量常驻后台的「按应用分配音频输出端点」工具。
 
 （旧版界面截图：docs/m2-flyout-pending.png / m2-flyout-active.png）
 
-**任务栏小组件**（v0.6.0 起引入；v0.8.0 曾移到桌面浮动，**v0.8.1 起回到任务栏通知区域左侧**；设计借鉴 [BatteryHub](https://github.com/ferloom/Wireless-Device-Battery-Monitor)）：透明叠加在任务栏上（无底框，仅悬停时淡高亮），每个正在发声的输出端点一个**动态音频图标**（4 根圆角竖条，约 60ms 一帧随实时电平跳动，静音时低幅静息），默认不带文字，`taskbarWidgetLabels` 可在旁显示端点短名（最多 3 个 + `+N`）。**图标大小可设置**：小 16 / 中 20（默认）/ 大 24 / 特大 28 逻辑像素（`taskbarWidgetSize`），与 BatteryHub 小挂件尺寸相当。**左键点一下打开主窗口、再点一下关闭**（只隐藏，主程序继续后台运行）；**按住左右拖动**调整任务栏上的位置（保存 `taskbarWidgetOffset`，设置里可重置）；**悬停显示详情卡片**；**右键打开 BatteryHub 风格菜单**（v0.8.0，见下）；自动避开其他任务栏挂件；任务栏自动隐藏 / 全屏应用 / 竖排任务栏时隐藏。**v0.8.1 起不再显示托盘图标**（程序不再调用 Shell_NotifyIcon）。
+**任务栏小组件**（v0.6.0 起引入；v0.8.0 曾移到桌面浮动，**v0.8.1 起回到任务栏通知区域左侧**；设计借鉴 [BatteryHub](https://github.com/ferloom/Wireless-Device-Battery-Monitor)）：透明叠加在任务栏上（整块圆角区域可悬停/点击/拖动，悬停时淡高亮），每个正在发声的输出端点一个**动态音频图标**（4 根圆角竖条，约 60ms 一帧随实时电平跳动，静音时低幅静息），默认不带文字，`taskbarWidgetLabels` 可在旁显示端点短名（最多 3 个 + `+N`）。**图标大小可设置**：小 16 / 中 20（默认）/ 大 24 / 特大 28 逻辑像素（`taskbarWidgetSize`），与 BatteryHub 小挂件尺寸相当。**左键点一下打开主窗口、再点一下关闭**（只隐藏，主程序继续后台运行）；**按住左右拖动**调整任务栏上的位置（保存 `taskbarWidgetOffset`，设置里可重置）；**悬停显示详情卡片**；**右键打开 BatteryHub 风格菜单**（v0.8.0，见下）；自动避开其他任务栏挂件；任务栏自动隐藏 / 全屏应用 / 竖排任务栏时隐藏。**v0.8.1 起不再显示托盘图标**（程序不再调用 Shell_NotifyIcon）。
 
 ![任务栏小组件（动态音频图标）](docs/v081-widget-zoom.png)
 
@@ -63,12 +64,12 @@ Windows 轻量常驻后台的「按应用分配音频输出端点」工具。
 **方式一：安装包（推荐）**
 
 ```text
-dist\installer\AudioRouter-Setup-0.8.1.exe
+dist\installer\AudioRouter-Setup-0.8.2.exe
 ```
 
 - 按当前用户安装到 `%LOCALAPPDATA%\Programs\AudioRouter`，不需要管理员权限。
 - 安装时默认勾选「开机自启动」（写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\AudioRouter`，命令带 `--autostart`，开机时只驻留后台、不弹出窗口）；可在安装向导里取消，或之后在小组件右键菜单「设置」/ 主窗口设置页里切换。
-- 静默安装：`AudioRouter-Setup-0.8.1.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS=""`（`/TASKS=""` 关闭自启任务）。
+- 静默安装：`AudioRouter-Setup-0.8.2.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS=""`（`/TASKS=""` 关闭自启任务）。
 - 卸载：Windows 设置 → 应用，或运行安装目录下的 `unins000.exe`。卸载会移除程序、开始菜单快捷方式和自启项；**用户规则/数据（`%LOCALAPPDATA%\AudioRouter`）默认保留**。
 
 **方式二：直接运行发布单文件**
@@ -92,7 +93,7 @@ dist\win-x64\AudioRouter.Tray.exe --silent
 dotnet build '05-项目\AudioRouter\AudioRouter.sln' -c Release
 # 自包含单文件发布（约 68 MB）→ dist\win-x64\AudioRouter.Tray.exe
 05-项目\AudioRouter\scripts\publish.ps1
-# 编译 Inno Setup 安装包（需要 ISCC.exe）→ dist\installer\AudioRouter-Setup-0.8.1.exe
+# 编译 Inno Setup 安装包（需要 ISCC.exe）→ dist\installer\AudioRouter-Setup-0.8.2.exe
 & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' '05-项目\AudioRouter\installer\AudioRouter.iss'
 ```
 
@@ -121,7 +122,7 @@ dotnet build '05-项目\AudioRouter\AudioRouter.sln' -c Release
 ├─ AudioRouter.sln
 ├─ docs\                         界面截图与图标预览（app-icon-preview.png）
 ├─ assets\                       应用图标：AudioRouter.ico（多尺寸）、AudioRouter-256.png / -48.png
-├─ dist\                         发布产物（win-x64\AudioRouter.Tray.exe、installer\AudioRouter-Setup-0.8.1.exe）
+├─ dist\                         发布产物（win-x64\AudioRouter.Tray.exe、installer\AudioRouter-Setup-0.8.2.exe）
 ├─ scripts\make-icon.ps1         生成多尺寸应用图标（ICO/PNG/预览表）
 ├─ scripts\publish.ps1           自包含单文件发布脚本（发布时移除未使用的 WPF 原生库，避免 %TEMP% 自解压）
 ├─ scripts\release.ps1           发布：构建 + 代码签名 + 安装包 + dist\latest.json（含 sha256/size/URL）
