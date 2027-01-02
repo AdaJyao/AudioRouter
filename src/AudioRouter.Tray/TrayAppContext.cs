@@ -106,7 +106,9 @@ internal sealed class TrayAppContext : ApplicationContext
 
         _flyout = new FlyoutForm(_host, _icon);
         _flyout.CloseRequested += OnFlyoutCloseRequested;
-        _flyout.SettingsRequested += OpenSettings;
+        _flyout.SettingsChanged += OnFlyoutSettingsChanged;
+        _flyout.ResetWidgetPositionRequested += ResetWidgetPosition;
+        _flyout.CheckUpdatesRequested += () => CheckForUpdatesAsync(manual: true);
 
         // 再次启动 exe（单实例）：新实例 Set 这个命名事件 → 本实例弹出现有浮窗
         _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Program.ShowEventName);
@@ -576,18 +578,18 @@ internal sealed class TrayAppContext : ApplicationContext
         catch { }
     }
 
+    /// <summary>打开主窗口并切到「设置」页（同一窗口内页面，不再弹独立设置对话框）。</summary>
     private void OpenSettings()
     {
         try
         {
-            using var dlg = new SettingsForm(RefreshAfterSettings, ResetWidgetPosition, () => CheckForUpdatesAsync(manual: true));
-            TrayLog.Write("settings opened");
-            if (_flyout.Visible) dlg.ShowDialog(_flyout); else dlg.ShowDialog();
+            _hoverShowTimer.Stop(); _hoverHideTimer.Stop(); _hoverCard.Hide();
+            _flyout.ShowAtTray(GetFlyoutAnchor(), 1);
+            TrayLog.Write("settings page opened");
         }
         catch (Exception ex)
         {
             TrayLog.Write("settings error: " + ex.Message);
-            MessageBox.Show("打开设置失败：" + ex.Message, "AudioRouter", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 
@@ -605,11 +607,11 @@ internal sealed class TrayAppContext : ApplicationContext
         catch { }
     }
 
-    private void RefreshAfterSettings()
+    /// <summary>主窗口设置页改动后：刷新挂件与悬停卡片（主题由窗口自己应用）。</summary>
+    private void OnFlyoutSettingsChanged()
     {
         try
         {
-            _flyout.RefreshThemeFromSettings();
             if (!SettingsStore.Load().TaskbarWidgetHoverCard) _hoverCard.Hide();
             UpdateTaskbarStrip();
         }
@@ -745,20 +747,24 @@ internal sealed class TrayAppContext : ApplicationContext
         TrayLog.Write("strip: click -> show flyout");
     }
 
-    private void ShowFlyout()
+    private Rectangle? GetFlyoutAnchor()
     {
-        // 打开面板时收起悬停卡片（避免和面板重叠）
-        try { _hoverShowTimer.Stop(); _hoverHideTimer.Stop(); _hoverCard.Hide(); } catch { }
         // Win11 把托盘图标收进溢出区时 Shell_NotifyIconGetRect 会失败（hr=E_FAIL）：不能退回鼠标位置，
-        // 统一锚定到任务栏通知区域（TrayNotifyWnd）→ 面板贴着右下角、在任务栏上方弹出。
-        Rectangle? anchor = null;
+        // 统一锚定到任务栏通知区域（TrayNotifyWnd）→ 窗口贴着右下角、在任务栏上方弹出。
         try
         {
             if (TaskbarStrip.TryGetDock(out _, out var taskbar, out var tray, out _))
-                anchor = tray.Width > 0 && tray.Height > 0 ? tray : taskbar;
+                return tray.Width > 0 && tray.Height > 0 ? tray : taskbar;
         }
         catch { }
-        _flyout.ShowAtTray(anchor);
+        return null;
+    }
+
+    private void ShowFlyout()
+    {
+        // 打开主窗口（应用页）时收起悬停卡片（避免和卡片重叠）
+        try { _hoverShowTimer.Stop(); _hoverHideTimer.Stop(); _hoverCard.Hide(); } catch { }
+        _flyout.ShowAtTray(GetFlyoutAnchor(), 0);
     }
 
     /// <summary>托盘图标矩形是否可信（位于任务栏右端 / 其上方溢出弹窗区域）；隐藏/溢出时 Shell 可能给出无效或屏幕中间的矩形。</summary>
