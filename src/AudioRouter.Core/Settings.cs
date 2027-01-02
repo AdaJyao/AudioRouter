@@ -22,6 +22,9 @@ public sealed class AppSettings
     /// <summary>主窗口上次位置（屏幕物理像素）；null = 尚未保存过，首次打开默认贴通知区域。</summary>
     public int? MainWindowX { get; set; }
     public int? MainWindowY { get; set; }
+    /// <summary>桌面小组件位置（屏幕物理像素）；null = 默认（通知区域上方，浮在桌面）。v0.8.0</summary>
+    public int? WidgetX { get; set; }
+    public int? WidgetY { get; set; }
 }
 
 public static class SettingsStore

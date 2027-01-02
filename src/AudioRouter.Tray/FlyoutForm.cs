@@ -789,9 +789,9 @@ internal sealed class FlyoutForm : Form
         // ---------- 任务栏挂件 ----------
         float h3 = 214;
         DrawCard(g, t, cx, y, cw, h3);
-        using (var f = F(11f, FontStyle.Bold)) using (var b = new SolidBrush(t.Text)) Txt(g, "任务栏挂件", f, b, cx + 18, y + 12);
+        using (var f = F(11f, FontStyle.Bold)) using (var b = new SolidBrush(t.Text)) Txt(g, "桌面小组件", f, b, cx + 18, y + 12);
         float by = y + 40;
-        AddCheckRow(g, t, cx + 18, by, cw - 36, "显示任务栏挂件（通知区域左侧的环形电平）", s.ShowTaskbarWidget,
+        AddCheckRow(g, t, cx + 18, by, cw - 36, "显示桌面小组件（浮在桌面，可拖到任意位置）", s.ShowTaskbarWidget,
             () => SaveSetting(x => x.ShowTaskbarWidget = !s.ShowTaskbarWidget));
         by += 32;
         AddCheckRow(g, t, cx + 18, by, cw - 36, "在环形旁显示端点短名（会增加挂件宽度）", s.TaskbarWidgetLabels,
@@ -819,7 +819,7 @@ internal sealed class FlyoutForm : Form
         by += 40;
         {
             var rb = new RectangleF(cx + 18, by, 250, 30);
-            DrawPill(g, t, rb, "重置挂件位置（回到通知区域左侧）", false);
+            DrawPill(g, t, rb, "重置挂件位置（回到通知区域上方）", false);
             _hits.Add((rb, () => { ResetWidgetPositionRequested?.Invoke(); SettingsChanged?.Invoke(); }));
         }
         y += h3 + gap;

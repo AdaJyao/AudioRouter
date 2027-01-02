@@ -15,6 +15,7 @@ internal sealed class TrayAppContext : ApplicationContext
     private readonly Icon _icon;
     private readonly TrayHostForm _trayHost;
     private readonly ContextMenuStrip _menu;
+    private readonly ContextMenuStrip _widgetMenu;
     private readonly ToolStripMenuItem _autostartItem;
     private readonly ToolStripMenuItem _autoUpdateItem;
     private readonly ToolStripMenuItem _stripItem;
@@ -56,6 +57,7 @@ internal sealed class TrayAppContext : ApplicationContext
 
         var theme = Theme.Resolve();
         _menu = MenuStyle.Create(theme);
+        _widgetMenu = MenuStyle.CreateRounded(theme);
         var open = MenuStyle.Item("打开面板", theme);
         open.Click += (_, _) => ShowFlyout();
 
@@ -114,7 +116,7 @@ internal sealed class TrayAppContext : ApplicationContext
         _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Program.ShowEventName);
         _showWait = ThreadPool.RegisterWaitForSingleObject(_showEvent, OnShowSignal, null, Timeout.Infinite, executeOnlyOnce: false);
 
-        _strip = new TaskbarStrip(ToggleFlyoutFromStrip, () => ShowTrayMenu(), OnStripHover, OnWidgetOffsetChanged);
+        _strip = new TaskbarStrip(ToggleFlyoutFromStrip, ShowWidgetMenu, OnStripHover, OnWidgetPositionChanged);
 
         // 悬停卡片（BatteryHub 风格）：悬停挂件延迟后显示，鼠标可移入卡片保持
         _hoverCard = new WidgetHoverCard();
@@ -408,15 +410,11 @@ internal sealed class TrayAppContext : ApplicationContext
             if (_updating) return;
             var s = SettingsStore.Load();
             if (!s.ShowTaskbarWidget) { _strip.Hide(); return; }
-            if (!TaskbarStrip.TryGetDock(out IntPtr tb, out var taskbar, out var tray, out float scale))
-            {
-                if (!_stripDiagDock) { _stripDiagDock = true; TrayLog.Write("strip: TryGetDock=false"); }
-                _strip.Hide();
-                return;
-            }
-            if (!_stripDiagDock) { _stripDiagDock = true; TrayLog.Write($"strip: dock tb={tb} taskbar={taskbar} tray={tray} scale={scale}"); }
+            if (TaskbarStrip.IsFullscreenAppForeground()) { _strip.Hide(); return; } // 全屏应用时隐藏桌面小组件
             var report = _host.GetReport();
             if (report == null) { _strip.Hide(); return; }
+            float scale = 1f;
+            try { using var g = Graphics.FromHwnd(IntPtr.Zero); scale = g.DpiX / 96f; } catch { }
 
             // 每个正在发声的输出端点一个挂件：环形电平 + 端点短名（最多 3 个 + “+N”）
             var order = new List<string>();
@@ -473,8 +471,8 @@ internal sealed class TrayAppContext : ApplicationContext
                 if (hist.Count > 60) hist.RemoveRange(0, hist.Count - 60);
             }
 
-            _strip.SetOffset(s.TaskbarWidgetOffset);
-            _strip.Render(widgets, tb, taskbar, tray, scale, Theme.TaskbarPrefersLight());
+            _strip.SetPosition(s.WidgetX, s.WidgetY);
+            _strip.Render(widgets, scale, Theme.TaskbarPrefersLight());
             if (_hoverCard.Visible) _hoverCard.UpdateData(BuildHoverCardData());
         }
         catch (Exception ex)
@@ -566,16 +564,94 @@ internal sealed class TrayAppContext : ApplicationContext
         return d;
     }
 
-    private void OnWidgetOffsetChanged(int logicalPx)
+    private void OnWidgetPositionChanged(int x, int y)
     {
         try
         {
             var s = SettingsStore.Load();
-            s.TaskbarWidgetOffset = Math.Max(0, logicalPx);
+            s.WidgetX = x;
+            s.WidgetY = y;
             SettingsStore.Save(s);
-            TrayLog.Write($"strip: dragged offsetLogical={s.TaskbarWidgetOffset}");
+            TrayLog.Write($"widget: position saved {x},{y}");
         }
         catch { }
+    }
+
+    /// <summary>小组件右键菜单（BatteryHub 风格）：仪表板… / 设备 ▸ / 刷新 ▸ / 设置 / 帮助 ▸ / 退出。</summary>
+    private void ShowWidgetMenu()
+    {
+        try
+        {
+            RebuildWidgetMenu();
+            _widgetMenu.Show(Cursor.Position);
+        }
+        catch (Exception ex) { TrayLog.Write("widget menu error: " + ex.Message); }
+    }
+
+    private void RebuildWidgetMenu()
+    {
+        var t = Theme.Resolve();
+        _widgetMenu.Items.Clear();
+        var report = _host.GetReport();
+
+        ToolStripMenuItem Add(string text, string glyph, Action onClick)
+        {
+            var it = MenuStyle.Item(text, t);
+            it.Image = MenuStyle.Icon(glyph, t.Text);
+            it.Click += (_, _) => { try { onClick(); } catch (Exception ex) { TrayLog.Write("widget menu click: " + ex.Message); } };
+            return it;
+        }
+
+        _widgetMenu.Items.Add(Add("仪表板…", "\uE71D", ShowFlyout));
+        _widgetMenu.Items.Add(new ToolStripSeparator());
+
+        // 设备 ▸：当前活跃的输出端点（默认端点带标记），点击打开主窗口
+        var dev = MenuStyle.Item("设备", t);
+        dev.Image = MenuStyle.Icon("\uE772", t.Text);
+        var eps = report?.Endpoints ?? new List<EndpointStatus>();
+        if (eps.Count == 0) dev.DropDownItems.Add(MenuStyle.Item("（没有活跃的输出端点）", t, false));
+        foreach (var ep in eps)
+        {
+            var captured = ep;
+            string label = (captured.IsDefault ? "默认 · " : "") + captured.Name;
+            var it = MenuStyle.Item(label, t);
+            it.Click += (_, _) => { try { ShowFlyout(); } catch { } };
+            dev.DropDownItems.Add(it);
+        }
+        _widgetMenu.Items.Add(dev);
+
+        // 刷新 ▸
+        var refresh = MenuStyle.Item("刷新", t);
+        refresh.Image = MenuStyle.Icon("\uE72C", t.Text);
+        var r1 = MenuStyle.Item("刷新端点与状态", t);
+        r1.Click += (_, _) => { try { _host.Signal(); UpdateTaskbarStrip(); } catch { } };
+        var r2 = MenuStyle.Item("刷新电平", t);
+        r2.Click += (_, _) => { try { _host.Signal(); UpdateTaskbarStrip(); } catch { } };
+        refresh.DropDownItems.Add(r1);
+        refresh.DropDownItems.Add(r2);
+        _widgetMenu.Items.Add(refresh);
+        _widgetMenu.Items.Add(new ToolStripSeparator());
+
+        _widgetMenu.Items.Add(Add("设置", "\uE713", OpenSettings));
+
+        // 帮助 ▸
+        var help = MenuStyle.Item("帮助", t);
+        help.Image = MenuStyle.Icon("\uE897", t.Text);
+        var h1 = MenuStyle.Item("关于 AudioRouter…", t);
+        h1.Click += (_, _) => ShowAbout();
+        var h2 = MenuStyle.Item("如何显示托盘图标…", t);
+        h2.Click += (_, _) => ShowTrayGuide();
+        var h3 = MenuStyle.Item("打开数据目录", t);
+        h3.Click += (_, _) => OpenDataDir();
+        var h4 = MenuStyle.Item("GitHub 项目页", t);
+        h4.Click += (_, _) => { try { Process.Start(new ProcessStartInfo("https://github.com/AdaJyao/AudioRouter") { UseShellExecute = true }); } catch { } };
+        help.DropDownItems.Add(h1); help.DropDownItems.Add(h2); help.DropDownItems.Add(h3); help.DropDownItems.Add(h4);
+        _widgetMenu.Items.Add(help);
+        _widgetMenu.Items.Add(new ToolStripSeparator());
+
+        _widgetMenu.Items.Add(Add("退出", "\uE8BB", ExitApp));
+
+        MenuStyle.ApplyRounded(_widgetMenu, t);
     }
 
     /// <summary>打开主窗口并切到「设置」页（同一窗口内页面，不再弹独立设置对话框）。</summary>
@@ -598,11 +674,13 @@ internal sealed class TrayAppContext : ApplicationContext
         try
         {
             var s = SettingsStore.Load();
+            s.WidgetX = null;
+            s.WidgetY = null;
             s.TaskbarWidgetOffset = 0;
             SettingsStore.Save(s);
-            _strip.SetOffset(0f);
+            _strip.SetPosition(null, null);
             UpdateTaskbarStrip();
-            TrayLog.Write("strip: position reset");
+            TrayLog.Write("widget: position reset to default");
         }
         catch { }
     }
