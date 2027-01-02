@@ -34,6 +34,7 @@ internal sealed class TrayAppContext : ApplicationContext
     private int _iconAddRetries;
     private readonly WidgetHoverCard _hoverCard;
     private readonly System.Windows.Forms.Timer _hoverShowTimer, _hoverHideTimer;
+    private readonly System.Windows.Forms.Timer _stripAnimTimer;
     private readonly Dictionary<string, List<float>> _peakHistory = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<string> _stripKeys = new();
     private readonly List<TaskbarStrip.Widget> _stripWidgets = new();
@@ -50,10 +51,7 @@ internal sealed class TrayAppContext : ApplicationContext
         _engineMutex = new Mutex(true, @"Local\AudioRouter.Daemon", out bool owner);
         _host = new EngineHost(_engineMutex, owner);
         _icon = TrayIconFactory.Create();
-        _trayHost = new TrayHostForm();
-        _trayHost.TaskbarRestarted += ReaddIcon;
-        _trayHost.LeftClick += ToggleFlyout;
-        _trayHost.RightClick += ShowTrayMenu;
+        _trayHost = new TrayHostForm(); // 仅作隐藏消息窗口（BeginInvoke 用）；v0.8.1 起不再向系统托盘添加图标
 
         var theme = Theme.Resolve();
         _menu = MenuStyle.Create(theme);
@@ -102,9 +100,7 @@ internal sealed class TrayAppContext : ApplicationContext
         _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add(exit);
 
-        _ = _trayHost.Handle; // ensure the hidden host window exists
-        AddIcon();
-        if (!_iconAdded) StartIconRetry(); // Explorer/托盘尚未就绪或被受限环境拒绝：稍后重试并最终提示
+        _ = _trayHost.Handle; // ensure the hidden host window exists（不再调用 AddIcon：v0.8.1 起不显示托盘图标）
 
         _flyout = new FlyoutForm(_host, _icon);
         _flyout.CloseRequested += OnFlyoutCloseRequested;
@@ -116,7 +112,7 @@ internal sealed class TrayAppContext : ApplicationContext
         _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Program.ShowEventName);
         _showWait = ThreadPool.RegisterWaitForSingleObject(_showEvent, OnShowSignal, null, Timeout.Infinite, executeOnlyOnce: false);
 
-        _strip = new TaskbarStrip(ToggleFlyoutFromStrip, ShowWidgetMenu, OnStripHover, OnWidgetPositionChanged);
+        _strip = new TaskbarStrip(ToggleFlyoutFromStrip, ShowWidgetMenu, OnStripHover, OnWidgetOffsetChanged);
 
         // 悬停卡片（BatteryHub 风格）：悬停挂件延迟后显示，鼠标可移入卡片保持
         _hoverCard = new WidgetHoverCard();
@@ -155,7 +151,11 @@ internal sealed class TrayAppContext : ApplicationContext
         _stripTimer.Tick += (_, _) => UpdateTaskbarStrip();
         _stripTimer.Start();
 
-        ScheduleFirstRunHint();
+        // 动态音频图标动画（约 60ms 一帧推进相位并重绘；数据电平仍由 500ms 采样刷新）
+        _stripAnimTimer = new System.Windows.Forms.Timer { Interval = 60 };
+        _stripAnimTimer.Tick += (_, _) => { if (!_updating) _strip.TickAnimation(); };
+        _stripAnimTimer.Start();
+
         StartAutoUpdateCheck();
 
         if (showOnStart)
@@ -410,11 +410,10 @@ internal sealed class TrayAppContext : ApplicationContext
             if (_updating) return;
             var s = SettingsStore.Load();
             if (!s.ShowTaskbarWidget) { _strip.Hide(); return; }
-            if (TaskbarStrip.IsFullscreenAppForeground()) { _strip.Hide(); return; } // 全屏应用时隐藏桌面小组件
+            // v0.8.1：小组件回到任务栏（通知区域左侧），跟随任务栏停靠/自动隐藏/全屏隐藏
+            if (!TaskbarStrip.TryGetDock(out IntPtr tb, out var taskbar, out var tray, out float scale)) { _strip.Hide(); return; }
             var report = _host.GetReport();
             if (report == null) { _strip.Hide(); return; }
-            float scale = 1f;
-            try { using var g = Graphics.FromHwnd(IntPtr.Zero); scale = g.DpiX / 96f; } catch { }
 
             // 每个正在发声的输出端点一个挂件：环形电平 + 端点短名（最多 3 个 + “+N”）
             var order = new List<string>();
@@ -471,8 +470,9 @@ internal sealed class TrayAppContext : ApplicationContext
                 if (hist.Count > 60) hist.RemoveRange(0, hist.Count - 60);
             }
 
-            _strip.SetPosition(s.WidgetX, s.WidgetY);
-            _strip.Render(widgets, scale, Theme.TaskbarPrefersLight());
+            _strip.SetOffset(s.TaskbarWidgetOffset);
+            _strip.SetIconSize(s.TaskbarWidgetSize);
+            _strip.Render(widgets, tb, taskbar, tray, scale, Theme.TaskbarPrefersLight());
             if (_hoverCard.Visible) _hoverCard.UpdateData(BuildHoverCardData());
         }
         catch (Exception ex)
@@ -564,15 +564,14 @@ internal sealed class TrayAppContext : ApplicationContext
         return d;
     }
 
-    private void OnWidgetPositionChanged(int x, int y)
+    private void OnWidgetOffsetChanged(int logicalPx)
     {
         try
         {
             var s = SettingsStore.Load();
-            s.WidgetX = x;
-            s.WidgetY = y;
+            s.TaskbarWidgetOffset = Math.Max(0, logicalPx);
             SettingsStore.Save(s);
-            TrayLog.Write($"widget: position saved {x},{y}");
+            TrayLog.Write($"strip: dragged offsetLogical={s.TaskbarWidgetOffset}");
         }
         catch { }
     }
@@ -639,13 +638,11 @@ internal sealed class TrayAppContext : ApplicationContext
         help.Image = MenuStyle.Icon("\uE897", t.Text);
         var h1 = MenuStyle.Item("关于 AudioRouter…", t);
         h1.Click += (_, _) => ShowAbout();
-        var h2 = MenuStyle.Item("如何显示托盘图标…", t);
-        h2.Click += (_, _) => ShowTrayGuide();
         var h3 = MenuStyle.Item("打开数据目录", t);
         h3.Click += (_, _) => OpenDataDir();
         var h4 = MenuStyle.Item("GitHub 项目页", t);
         h4.Click += (_, _) => { try { Process.Start(new ProcessStartInfo("https://github.com/AdaJyao/AudioRouter") { UseShellExecute = true }); } catch { } };
-        help.DropDownItems.Add(h1); help.DropDownItems.Add(h2); help.DropDownItems.Add(h3); help.DropDownItems.Add(h4);
+        help.DropDownItems.Add(h1); help.DropDownItems.Add(h3); help.DropDownItems.Add(h4);
         _widgetMenu.Items.Add(help);
         _widgetMenu.Items.Add(new ToolStripSeparator());
 
@@ -674,13 +671,11 @@ internal sealed class TrayAppContext : ApplicationContext
         try
         {
             var s = SettingsStore.Load();
-            s.WidgetX = null;
-            s.WidgetY = null;
             s.TaskbarWidgetOffset = 0;
             SettingsStore.Save(s);
-            _strip.SetPosition(null, null);
+            _strip.SetOffset(0f);
             UpdateTaskbarStrip();
-            TrayLog.Write("widget: position reset to default");
+            TrayLog.Write("strip: position reset");
         }
         catch { }
     }
@@ -698,6 +693,7 @@ internal sealed class TrayAppContext : ApplicationContext
 
     private void StopHoverUi()
     {
+        try { _stripAnimTimer.Stop(); _stripAnimTimer.Dispose(); } catch { }
         try { _hoverShowTimer.Stop(); _hoverShowTimer.Dispose(); } catch { }
         try { _hoverHideTimer.Stop(); _hoverHideTimer.Dispose(); } catch { }
         try { _hoverCard.Dispose(); } catch { }
@@ -861,15 +857,10 @@ internal sealed class TrayAppContext : ApplicationContext
         }
     }
 
-    /// <summary>点了面板右上角 ×：只是隐藏面板（进程继续驻留托盘）。首次提示一下，避免以为程序退出了。</summary>
+    /// <summary>点了主窗口右上角 ×：只是隐藏窗口（进程继续在后台运行；v0.8.1 起无托盘图标，不再用托盘气泡提示）。</summary>
     private void OnFlyoutCloseRequested()
     {
         TrayLog.Write("Flyout closed by user (hidden, app still running)");
-        if (_closeHintShown) return;
-        _closeHintShown = true;
-        bool ok = ShowBalloon("AudioRouter 仍在后台运行",
-            "面板已隐藏，程序不会退出。再次双击 AudioRouter.Tray.exe 可重新打开面板；也可从任务栏右下角 ^ 的托盘图标打开。");
-        TrayLog.Write($"CloseHint sent ok={ok}");
     }
 
     /// <summary>另一个 AudioRouter.Tray.exe 启动后发出的“显示面板”信号（线程池线程回调）。</summary>

@@ -19,6 +19,8 @@ public sealed class AppSettings
     public bool TaskbarWidgetHoverCard { get; set; } = true;
     /// <summary>悬停卡片延迟毫秒（0 = 立即）。</summary>
     public int TaskbarWidgetHoverDelayMs { get; set; } = 300;
+    /// <summary>任务栏小组件动态音频图标大小（逻辑像素，默认 20，范围 12–40；设置页可选 16/20/24/28）。v0.8.1</summary>
+    public int TaskbarWidgetSize { get; set; } = 20;
     /// <summary>主窗口上次位置（屏幕物理像素）；null = 尚未保存过，首次打开默认贴通知区域。</summary>
     public int? MainWindowX { get; set; }
     public int? MainWindowY { get; set; }

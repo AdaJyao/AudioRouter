@@ -744,16 +744,16 @@ internal sealed class FlyoutForm : Form
     private void DrawSettingsPage(Graphics g, Theme t, float cx, float top, float cw, float H)
     {
         using (var f = F(17f, FontStyle.Bold)) using (var b = new SolidBrush(t.Text)) Txt(g, "设置", f, b, cx, top);
-        using (var f = F(9f)) using (var b = new SolidBrush(t.TextSecondary)) Txt(g, "外观、系统与任务栏挂件 · 改动即时生效（参考 BatteryHub 的设置页布局）", f, b, cx, top + 30);
+        using (var f = F(9f)) using (var b = new SolidBrush(t.TextSecondary)) Txt(g, "外观、系统与任务栏小组件 · 改动即时生效（参考 BatteryHub 的设置页布局）", f, b, cx, top + 30);
 
         var s = SettingsStore.Load();
         float y = top + 52, gap = 10;
 
         // ---------- 外观 ----------
-        float h1 = 88;
+        float h1 = 84;
         DrawCard(g, t, cx, y, cw, h1);
-        using (var f = F(11f, FontStyle.Bold)) using (var b = new SolidBrush(t.Text)) Txt(g, "外观", f, b, cx + 18, y + 12);
-        using (var f = F(8.5f)) using (var b = new SolidBrush(t.TextMuted)) Txt(g, "主题作用于本窗口与卡片；任务栏挂件跟随任务栏明暗保证可读", f, b, cx + 18, y + 32);
+        using (var f = F(11f, FontStyle.Bold)) using (var b = new SolidBrush(t.Text)) Txt(g, "外观", f, b, cx + 18, y + 10);
+        using (var f = F(8.5f)) using (var b = new SolidBrush(t.TextMuted)) Txt(g, "主题作用于本窗口与卡片；任务栏小组件跟随任务栏明暗保证可读", f, b, cx + 18, y + 30);
         {
             string[] labels = { "跟随系统", "浅色", "深色" };
             float[] widths = { 92, 70, 70 };
@@ -761,7 +761,7 @@ internal sealed class FlyoutForm : Form
             float px = cx + 18;
             for (int i = 0; i < 3; i++)
             {
-                var rr = new RectangleF(px, y + 54, widths[i], 28);
+                var rr = new RectangleF(px, y + 50, widths[i], 28);
                 DrawPill(g, t, rr, labels[i], i == sel);
                 int idx = i;
                 _hits.Add((rr, () => { SaveSetting(x => x.ThemeMode = idx == 1 ? "light" : idx == 2 ? "dark" : "system"); ApplyTheme(); }));
@@ -771,10 +771,10 @@ internal sealed class FlyoutForm : Form
         y += h1 + gap;
 
         // ---------- 系统 ----------
-        float h2 = 118;
+        float h2 = 112;
         DrawCard(g, t, cx, y, cw, h2);
-        using (var f = F(11f, FontStyle.Bold)) using (var b = new SolidBrush(t.Text)) Txt(g, "系统", f, b, cx + 18, y + 12);
-        float ry = y + 40;
+        using (var f = F(11f, FontStyle.Bold)) using (var b = new SolidBrush(t.Text)) Txt(g, "系统", f, b, cx + 18, y + 10);
+        float ry = y + 38;
         AddCheckRow(g, t, cx + 18, ry, cw - 36, "开机自启（当前用户，静默驻留托盘）", Autostart.IsEnabled(), () =>
         {
             try { Autostart.SetEnabled(!Autostart.IsEnabled(), Environment.ProcessPath); SettingsChanged?.Invoke(); }
@@ -786,20 +786,37 @@ internal sealed class FlyoutForm : Form
             () => SaveSetting(x => x.AutoCheckUpdates = !s.AutoCheckUpdates));
         y += h2 + gap;
 
-        // ---------- 任务栏挂件 ----------
-        float h3 = 214;
+        // ---------- 任务栏小组件 ----------
+        float h3 = 246;
         DrawCard(g, t, cx, y, cw, h3);
-        using (var f = F(11f, FontStyle.Bold)) using (var b = new SolidBrush(t.Text)) Txt(g, "桌面小组件", f, b, cx + 18, y + 12);
-        float by = y + 40;
-        AddCheckRow(g, t, cx + 18, by, cw - 36, "显示桌面小组件（浮在桌面，可拖到任意位置）", s.ShowTaskbarWidget,
+        using (var f = F(11f, FontStyle.Bold)) using (var b = new SolidBrush(t.Text)) Txt(g, "任务栏小组件", f, b, cx + 18, y + 10);
+        float by = y + 36;
+        AddCheckRow(g, t, cx + 18, by, cw - 36, "显示任务栏小组件（通知区域左侧，动态音频图标）", s.ShowTaskbarWidget,
             () => SaveSetting(x => x.ShowTaskbarWidget = !s.ShowTaskbarWidget));
-        by += 32;
-        AddCheckRow(g, t, cx + 18, by, cw - 36, "在环形旁显示端点短名（会增加挂件宽度）", s.TaskbarWidgetLabels,
+        by += 30;
+        AddCheckRow(g, t, cx + 18, by, cw - 36, "在图标旁显示端点短名（会增加小组件宽度）", s.TaskbarWidgetLabels,
             () => SaveSetting(x => x.TaskbarWidgetLabels = !s.TaskbarWidgetLabels));
-        by += 32;
-        AddCheckRow(g, t, cx + 18, by, cw - 36, "悬停挂件时显示详情卡片（端点、电平、来源应用、30 秒曲线）", s.TaskbarWidgetHoverCard,
+        by += 30;
+        AddCheckRow(g, t, cx + 18, by, cw - 36, "悬停小组件时显示详情卡片（端点、电平、来源应用、30 秒曲线）", s.TaskbarWidgetHoverCard,
             () => SaveSetting(x => x.TaskbarWidgetHoverCard = !s.TaskbarWidgetHoverCard));
-        by += 38;
+        by += 34;
+        using (var f = F(9f)) using (var b = new SolidBrush(t.TextSecondary)) Txt(g, "图标大小", f, b, cx + 18, by + 6);
+        {
+            string[] sLabels = { "小 16", "中 20", "大 24", "特大 28" };
+            int[] sizes = { 16, 20, 24, 28 };
+            int ssel = 1;
+            for (int i = 0; i < sizes.Length; i++) if (sizes[i] == s.TaskbarWidgetSize) ssel = i;
+            float px = cx + 96;
+            for (int i = 0; i < sizes.Length; i++)
+            {
+                var rr = new RectangleF(px, by, 76, 28);
+                DrawPill(g, t, rr, sLabels[i], i == ssel);
+                int idx = i;
+                _hits.Add((rr, () => SaveSetting(x => x.TaskbarWidgetSize = sizes[idx])));
+                px += 76 + 8;
+            }
+        }
+        by += 36;
         using (var f = F(9f)) using (var b = new SolidBrush(t.TextSecondary)) Txt(g, "悬停延迟", f, b, cx + 18, by + 6);
         {
             int[] delays = { 0, 300, 500, 1000 };
@@ -818,17 +835,17 @@ internal sealed class FlyoutForm : Form
         }
         by += 40;
         {
-            var rb = new RectangleF(cx + 18, by, 250, 30);
-            DrawPill(g, t, rb, "重置挂件位置（回到通知区域上方）", false);
+            var rb = new RectangleF(cx + 18, by, 260, 30);
+            DrawPill(g, t, rb, "重置小组件位置（回到通知区域左侧）", false);
             _hits.Add((rb, () => { ResetWidgetPositionRequested?.Invoke(); SettingsChanged?.Invoke(); }));
         }
         y += h3 + gap;
 
         // ---------- 更新与关于 ----------
-        float h4 = 80;
+        float h4 = 78;
         DrawCard(g, t, cx, y, cw, h4);
-        using (var f = F(11f, FontStyle.Bold)) using (var b = new SolidBrush(t.Text)) Txt(g, "更新与关于", f, b, cx + 18, y + 12);
-        using (var f = F(8.5f)) using (var b = new SolidBrush(t.TextSecondary)) Txt(g, $"AudioRouter {_version}  ·  github.com/AdaJyao/AudioRouter", f, b, cx + 18, y + 42);
+        using (var f = F(11f, FontStyle.Bold)) using (var b = new SolidBrush(t.Text)) Txt(g, "更新与关于", f, b, cx + 18, y + 10);
+        using (var f = F(8.5f)) using (var b = new SolidBrush(t.TextSecondary)) Txt(g, $"AudioRouter {_version}  ·  github.com/AdaJyao/AudioRouter", f, b, cx + 18, y + 40);
         {
             var ub = new RectangleF(cx + cw - 18 - 110, y + 24, 110, 30);
             DrawPill(g, t, ub, "检查更新…", false);

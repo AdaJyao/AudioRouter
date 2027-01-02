@@ -125,33 +125,38 @@ internal sealed class TaskbarStrip : IDisposable
     private readonly Action _leftClick;
     private readonly Action _rightClick;
     private readonly Action<bool>? _hoverChanged;
-    private readonly Action<int, int>? _positionChanged;
+    private readonly Action<int>? _offsetChanged;
     private IntPtr _hwnd;
+    private IntPtr _owner;
     private bool _disposed;
     private bool _loggedShown;
     private bool _hover;
 
-    // 拖动 & 自由位置（屏幕物理像素；v0.8.0 起小组件浮在桌面，不再贴任务栏）
+    // 拖动 & 位置偏移（相对默认位置的逻辑像素，向左为正）
     private bool _dragging;
     private bool _dragMoved;
     private POINT _dragStartCursor;
-    private int _dragStartWindowX, _dragStartWindowY;
-    private Point? _dragOverride;
-    private int? _savedX, _savedY;
+    private int _dragStartWindowX;
+    private int? _dragXOverride;
+    private float _offsetLogical;
+    private float _iconLogical = 20f; // 动态音频图标大小（逻辑像素）
+    private double _animPhase;        // 动态音频条动画相位
 
     // 最近一次渲染参数（悬停状态变化时用同样参数立即重绘）
     private List<Widget>? _lastWidgets;
+    private IntPtr _lastTb;
+    private Rectangle _lastTaskbar, _lastTray;
     private float _lastScale;
     private bool _lastLight;
     private bool _hasLast;
-    private int _lastWindowX, _lastWindowY, _windowWidth = 1, _windowHeight = 1;
+    private int _lastWindowX, _windowWidth = 1, _windowHeight = 1;
 
-    public TaskbarStrip(Action leftClick, Action rightClick, Action<bool>? hoverChanged = null, Action<int, int>? positionChanged = null)
+    public TaskbarStrip(Action leftClick, Action rightClick, Action<bool>? hoverChanged = null, Action<int>? offsetChanged = null)
     {
         _leftClick = leftClick;
         _rightClick = rightClick;
         _hoverChanged = hoverChanged;
-        _positionChanged = positionChanged;
+        _offsetChanged = offsetChanged;
     }
 
     /// <summary>是否正在悬停（供悬停卡片判断）。</summary>
@@ -171,37 +176,31 @@ internal sealed class TaskbarStrip : IDisposable
         }
     }
 
-    /// <summary>设置保存的自由位置（屏幕物理像素）；null = 使用默认位置（通知区域上方桌面区域）。</summary>
-    public void SetPosition(int? x, int? y)
+    /// <summary>设置挂件相对默认位置的偏移（逻辑像素，向左为正；0 = 默认位置）。</summary>
+    public void SetOffset(float logicalPx) => _offsetLogical = Math.Max(0f, logicalPx);
+
+    /// <summary>任务栏小组件图标大小（逻辑像素；默认 20，范围 12–40，对应设置 taskbarWidgetSize）。</summary>
+    public void SetIconSize(float logicalPx) => _iconLogical = Math.Clamp(logicalPx, 12f, 40f);
+
+    /// <summary>动画节拍（约 60ms 一次）：推进相位并重绘动态音频条（静音时低幅静息，有声音时随电平跳动）。</summary>
+    public void TickAnimation()
     {
-        _savedX = x;
-        _savedY = y;
+        _animPhase += 0.55;
+        if (_animPhase > 6283.18) _animPhase -= 6283.18;
+        if (_hasLast) Repaint();
     }
 
-    /// <summary>拖动中的新坐标：起始位置 + 光标位移，并限制在给定范围内（纯函数，便于单测）。</summary>
+    private static int BaseX(Rectangle taskbar, Rectangle tray, int width, float scale)
+    {
+        int rightEdge = tray.Width > 0 ? tray.Left : taskbar.Right - (int)Math.Round(230 * scale);
+        return rightEdge - width - (int)Math.Round(6 * scale);
+    }
+
+    /// <summary>拖动中的新窗口 X：起始位置 + 光标水平位移，并限制在任务栏内（纯函数，便于单测）。</summary>
     internal static int DragX(int startWindowX, int cursorDx, int minX, int maxX) => Math.Clamp(startWindowX + cursorDx, minX, maxX);
 
-    /// <summary>前台窗口是否为全屏应用（此时隐藏桌面小组件）。</summary>
-    public static bool IsFullscreenAppForeground()
-    {
-        try
-        {
-            IntPtr fg = GetForegroundWindow();
-            if (fg == IntPtr.Zero) return false;
-            if (!GetWindowRect(fg, out RECT fr)) return false;
-            var r = Rectangle.FromLTRB(fr.Left, fr.Top, fr.Right, fr.Bottom);
-            var screen = Screen.FromRectangle(r);
-            if (!r.Contains(screen.Bounds)) return false;
-            GetWindowThreadProcessId(fg, out uint pid);
-            if (pid == (uint)Environment.ProcessId) return false;
-            var sb = new StringBuilder(64);
-            GetClassNameW(fg, sb, sb.Capacity);
-            string cls = sb.ToString();
-            bool shell = cls is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "ApplicationManager_DesktopShellWindow" or "ForegroundStaging";
-            return !shell;
-        }
-        catch { return false; }
-    }
+    /// <summary>拖动结束后的位置偏移（逻辑像素，向左为正，0 = 默认位置；纯函数）。</summary>
+    internal static int LogicalOffsetFromDrag(int baseX, int finalX, float scale) => (int)Math.Round(Math.Max(0f, (baseX - finalX) / Math.Max(0.5f, scale)));
 
     private static void EnsureClass()
     {
@@ -237,17 +236,16 @@ internal sealed class TaskbarStrip : IDisposable
             case WM_MOUSEACTIVATE:
                 return new IntPtr(3); // MA_NOACTIVATE
             case WM_LBUTTONDOWN:
-                // 按住挂件开始拖动（桌面任意位置）；松开时位移很小则按“左键点击”处理
+                // 按住挂件开始拖动（左右移动）；松开时位移很小则按“左键点击”处理
                 if (_hwnd != IntPtr.Zero && _hasLast)
                 {
                     _dragging = true;
                     _dragMoved = false;
-                    _dragOverride = null;
+                    _dragXOverride = null;
                     GetCursorPos(out _dragStartCursor);
                     _dragStartWindowX = _lastWindowX;
-                    _dragStartWindowY = _lastWindowY;
                     SetCapture(hWnd);
-                    TrayLog.Write($"strip: down x={_lastWindowX} y={_lastWindowY} cur={_dragStartCursor.X},{_dragStartCursor.Y}");
+                    TrayLog.Write($"strip: down x={_lastWindowX} cur={_dragStartCursor.X},{_dragStartCursor.Y}");
                 }
                 return IntPtr.Zero;
             case WM_MOUSEMOVE:
@@ -255,12 +253,11 @@ internal sealed class TaskbarStrip : IDisposable
                 {
                     GetCursorPos(out POINT cur);
                     int dx = cur.X - _dragStartCursor.X;
-                    int dy = cur.Y - _dragStartCursor.Y;
-                    if (Math.Abs(dx) > 2 || Math.Abs(dy) > 2) _dragMoved = true;
-                    var area = Screen.FromPoint(new Point(_dragStartWindowX + _windowWidth / 2, _dragStartWindowY + _windowHeight / 2)).WorkingArea;
-                    int nx = DragX(_dragStartWindowX, dx, area.Left, Math.Max(area.Left, area.Right - _windowWidth));
-                    int ny = DragX(_dragStartWindowY, dy, area.Top, Math.Max(area.Top, area.Bottom - _windowHeight));
-                    _dragOverride = new Point(nx, ny);
+                    if (Math.Abs(dx) > 2) _dragMoved = true;
+                    int minX = _lastTaskbar.Left + 2;
+                    int maxX = Math.Max(minX, _lastTray.Width > 0 ? _lastTray.Left - _windowWidth - 2 : _lastTaskbar.Right - _windowWidth - 2);
+                    _dragXOverride = DragX(_dragStartWindowX, dx, minX, maxX);
+                    TrayLog.Write($"strip: drag dx={dx} -> x={_dragXOverride}");
                     Repaint();
                     return IntPtr.Zero;
                 }
@@ -287,15 +284,16 @@ internal sealed class TaskbarStrip : IDisposable
                 {
                     _dragging = false;
                     try { ReleaseCapture(); } catch { }
-                    var finalPos = _dragOverride ?? new Point(_lastWindowX, _lastWindowY);
-                    _dragOverride = null;
-                    TrayLog.Write($"strip: up moved={_dragMoved} final={finalPos.X},{finalPos.Y}");
+                    int finalX = _dragXOverride ?? _lastWindowX;
+                    _dragXOverride = null;
+                    TrayLog.Write($"strip: up moved={_dragMoved} finalX={finalX}");
                     if (_dragMoved)
                     {
-                        // 拖动结束：保存自由位置（屏幕物理像素）到宿主
-                        _savedX = finalPos.X;
-                        _savedY = finalPos.Y;
-                        try { _positionChanged?.Invoke(finalPos.X, finalPos.Y); } catch { }
+                        // 拖动结束：换算为相对默认位置的逻辑像素偏移并交给宿主保存
+                        int baseX = BaseX(_lastTaskbar, _lastTray, _windowWidth, _lastScale);
+                        int off = LogicalOffsetFromDrag(baseX, finalX, _lastScale);
+                        _offsetLogical = off;
+                        try { _offsetChanged?.Invoke(off); } catch { }
                         Repaint();
                         return IntPtr.Zero;
                     }
@@ -306,6 +304,7 @@ internal sealed class TaskbarStrip : IDisposable
                 try { _rightClick(); } catch { }
                 return IntPtr.Zero;
             case WM_DESTROY:
+                if (_owner == hWnd) _owner = IntPtr.Zero;
                 break;
             case WM_NCDESTROY:
                 Instances.TryRemove(hWnd, out _);
@@ -315,14 +314,14 @@ internal sealed class TaskbarStrip : IDisposable
         return DefWindowProcW(hWnd, msg, wParam, lParam);
     }
 
-    private void EnsureWindow()
+    private void EnsureWindow(IntPtr taskbarHwnd)
     {
-        if (_hwnd != IntPtr.Zero && IsWindow(_hwnd)) return;
+        if (_hwnd != IntPtr.Zero && IsWindow(_hwnd) && _owner == taskbarHwnd) return;
         DestroyWindowSafe();
         EnsureClass();
         if (!_classRegistered) return;
-        // v0.8.0：不再以 Shell_TrayWnd 为 owner，独立浮在桌面（无父窗口）
-        _hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST, ClassName, "", WS_POPUP, 0, 0, 1, 1, IntPtr.Zero, IntPtr.Zero, GetModuleHandleW(null), IntPtr.Zero);
+        _owner = taskbarHwnd;
+        _hwnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST, ClassName, "", WS_POPUP, 0, 0, 1, 1, taskbarHwnd, IntPtr.Zero, GetModuleHandleW(null), IntPtr.Zero);
         if (_hwnd != IntPtr.Zero) Instances[_hwnd] = this;
     }
 
@@ -333,6 +332,7 @@ internal sealed class TaskbarStrip : IDisposable
             try { if (IsWindow(_hwnd)) DestroyWindow(_hwnd); } catch { }
             Instances.TryRemove(_hwnd, out _);
             _hwnd = IntPtr.Zero;
+            _owner = IntPtr.Zero;
         }
     }
 
@@ -346,7 +346,7 @@ internal sealed class TaskbarStrip : IDisposable
                 _hover = false;
                 try { _hoverChanged?.Invoke(false); } catch { }
             }
-            _dragOverride = null;
+            _dragXOverride = null;
             if (_hwnd != IntPtr.Zero && IsWindow(_hwnd) && IsWindowVisible(_hwnd)) ShowWindow(_hwnd, SW_HIDE);
         }
         catch { }
@@ -429,33 +429,34 @@ internal sealed class TaskbarStrip : IDisposable
     private void Repaint()
     {
         if (!_hasLast || _lastWidgets == null) return;
-        Render(_lastWidgets, _lastScale, _lastLight);
+        Render(_lastWidgets, _lastTb, _lastTaskbar, _lastTray, _lastScale, _lastLight);
     }
 
-    /// <summary>绘制桌面小组件（v0.8.0：自由浮动，默认在通知区域上方，可拖到桌面任意位置并记住）。</summary>
-    public void Render(IReadOnlyList<Widget> widgets, float scale, bool light)
+    public void Render(IReadOnlyList<Widget> widgets, IntPtr taskbarHwnd, Rectangle taskbar, Rectangle tray, float scale, bool light)
     {
         _lastWidgets = widgets.ToList();
+        _lastTb = taskbarHwnd;
+        _lastTaskbar = taskbar;
+        _lastTray = tray;
         _lastScale = scale;
         _lastLight = light;
         _hasLast = true;
 
         if (_disposed || widgets.Count == 0) { Hide(); return; }
-        EnsureWindow();
+        EnsureWindow(taskbarHwnd);
         if (_hwnd == IntPtr.Zero) return;
 
         float s = Math.Max(0.75f, scale);
         var t = Theme.Build(light);
 
-        // 极简尺寸：默认只画小环形（端点名可选才显示文字），直接透明叠加在任务栏上
+        // v0.8.1：每个端点一个“动态音频图标”（4 根圆角竖条随实时电平跳动），大小可设置（默认 20 逻辑像素，与 BatteryHub 小挂件相当）
         float fsPx = MathF.Max(9f, MathF.Round(10.5f * s));
         using var font = new Font("Microsoft YaHei UI", fsPx, FontStyle.Bold, GraphicsUnit.Pixel);
         using var sf = new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.None };
-        int padX = (int)Math.Round(3 * s);
-        int ringD = (int)Math.Round(12 * s);
-        int ringGap = (int)Math.Round(3 * s);
-        int itemGap = (int)Math.Round(5 * s);
-        float ringTh = MathF.Max(1.5f, 1.7f * s);
+        int padX = (int)Math.Round(2 * s);
+        int iconD = Math.Max((int)Math.Round(12 * s), (int)Math.Round(_iconLogical * s));
+        int iconGap = (int)Math.Round(3 * s);
+        int itemGap = (int)Math.Round(6 * s);
 
         var hasText = new bool[widgets.Count];
         var widths = new float[widgets.Count];
@@ -468,34 +469,26 @@ internal sealed class TaskbarStrip : IDisposable
                 if (hasText[i]) widths[i] = mg.MeasureString(widgets[i].Label, font, 2000, sf).Width;
             }
         }
-        int width = padX * 2 + widgets.Count * ringD + (widgets.Count - 1) * itemGap;
+        int width = padX * 2 + widgets.Count * iconD + (widgets.Count - 1) * itemGap;
         for (int i = 0; i < widgets.Count; i++)
-            if (hasText[i]) width += ringGap + (int)Math.Ceiling(widths[i]);
-        int height = (int)Math.Round(20 * s);
+            if (hasText[i]) width += iconGap + (int)Math.Ceiling(widths[i]);
+        int height = iconD + (int)Math.Round(4 * s);
+        int maxH = taskbar.Height - (int)Math.Round(16 * s);
+        if (maxH >= (int)Math.Round(16 * s) && height > maxH) height = maxH;
+
         _windowWidth = width;
         _windowHeight = height;
-
-        // 默认位置：通知区域上方（浮在桌面）；没有任务栏信息时用主屏工作区右下角
-        int baseX, baseY;
-        if (TryGetDock(out _, out var taskbar, out var tray, out _))
-        {
-            baseX = (tray.Width > 0 ? tray.Left : taskbar.Right - (int)Math.Round(240 * s)) - width - (int)Math.Round(8 * s);
-            baseY = taskbar.Top - height - (int)Math.Round(10 * s);
-        }
-        else
-        {
-            var wa0 = Screen.PrimaryScreen?.WorkingArea ?? new Rectangle(0, 0, 1920, 1040);
-            baseX = wa0.Right - width - (int)Math.Round(24 * s);
-            baseY = wa0.Bottom - height - (int)Math.Round(12 * s);
-        }
-        int x = _savedX ?? baseX;
-        int y = _savedY ?? baseY;
-        if (_dragOverride is Point dp) { x = dp.X; y = dp.Y; } // 拖动中的实时位置
-        var area = Screen.FromPoint(new Point(x + width / 2, y + height / 2)).WorkingArea;
-        x = Math.Clamp(x, area.Left, Math.Max(area.Left, area.Right - width));
-        y = Math.Clamp(y, area.Top, Math.Max(area.Top, area.Bottom - height));
+        int baseX = BaseX(taskbar, tray, width, s);
+        int x = baseX - (int)Math.Round(_offsetLogical * s); // 用户拖动保存的偏移
+        if (_dragXOverride is int dragX) x = dragX;            // 拖动中的实时位置
+        int minX = taskbar.Left + 2;
+        int maxX = Math.Max(minX, baseX);
+        if (x > maxX) x = maxX;
+        if (x < minX) x = minX;
+        int y = taskbar.Top + (taskbar.Height - height) / 2;
+        x = AvoidOverlap(taskbarHwnd, taskbar, x, y, width, height, (int)Math.Round(6 * s));
+        if (x < taskbar.Left + 2) { Hide(); return; }
         _lastWindowX = x;
-        _lastWindowY = y;
 
         using var bmp = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
         using var g = Graphics.FromImage(bmp);
@@ -517,24 +510,41 @@ internal sealed class TaskbarStrip : IDisposable
         for (int i = 0; i < widgets.Count; i++)
         {
             var w = widgets[i];
-            float ringTop = (height - ringD) / 2f;
-            var ringRect = new RectangleF(cx, ringTop, ringD, ringD);
-            using (var trackPen = new Pen(trackColor, ringTh))
-                g.DrawEllipse(trackPen, ringRect.X + ringTh / 2, ringRect.Y + ringTh / 2, ringD - ringTh, ringD - ringTh);
             float lvl = Math.Clamp(w.Level, 0f, 1f);
-            if (lvl > 0.004f)
+            float vis = MathF.Sqrt(lvl);
+            const int bars = 4;
+            float barW = MathF.Max(2f, iconD * 0.16f);
+            float barGap = iconD * 0.096f;
+            float total = bars * barW + (bars - 1) * barGap;
+            float bx = cx + (iconD - total) / 2f;
+            float cy = height / 2f;
+            bool active = lvl > 0.004f;
+            using var barBrush = new SolidBrush(active ? t.Accent : trackColor);
+            for (int b = 0; b < bars; b++)
             {
-                float vis = MathF.Sqrt(lvl);
-                using var fillPen = new Pen(t.PeakFill, ringTh) { StartCap = LineCap.Round, EndCap = LineCap.Round };
-                g.DrawArc(fillPen, ringRect.X + ringTh / 2, ringRect.Y + ringTh / 2, ringD - ringTh, ringD - ringTh, -90f, 359.9f * vis);
+                float amp;
+                if (active)
+                {
+                    float shape = 1f - Math.Abs(b - 1.5f) * 0.14f; // 中间条略高：均衡器轮廓
+                    float osc = 0.55f + 0.45f * (float)Math.Abs(Math.Sin(_animPhase + b * 0.9));
+                    amp = Math.Clamp(vis * shape * osc, 0.18f, 1f);
+                }
+                else
+                {
+                    amp = 0.24f + 0.06f * (float)Math.Abs(Math.Sin(_animPhase * 0.4 + b * 0.8)); // 静音：低幅静息
+                }
+                float bh = MathF.Max(iconD * 0.18f, iconD * amp);
+                var br = new RectangleF(bx + b * (barW + barGap), cy - bh / 2f, barW, bh);
+                using var bp = RoundedPath(br.X, br.Y, br.Width, br.Height, barW / 2f);
+                g.FillPath(barBrush, bp);
             }
             if (hasText[i])
             {
                 float textH = g.MeasureString(w.Label, font, 2000, sf).Height;
                 using var tb = new SolidBrush(t.Text);
-                g.DrawString(w.Label, font, tb, cx + ringD + ringGap, (height - textH) / 2f, sf);
+                g.DrawString(w.Label, font, tb, cx + iconD + iconGap, (height - textH) / 2f, sf);
             }
-            cx += ringD + (hasText[i] ? ringGap + (int)Math.Ceiling(widths[i]) : 0) + itemGap;
+            cx += iconD + (hasText[i] ? iconGap + (int)Math.Ceiling(widths[i]) : 0) + itemGap;
         }
 
         Push(bmp, x, y, width, height);

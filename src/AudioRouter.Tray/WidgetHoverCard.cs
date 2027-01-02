@@ -109,7 +109,7 @@ internal sealed class WidgetHoverCard : Form
         using var text = new SolidBrush(t.Text);
 
         // 顶端：小标签 + 系统默认 chip
-        g.DrawString("桌面小组件 · 音频电平", fSmall, muted, x, y);
+        g.DrawString("任务栏小组件 · 音频电平", fSmall, muted, x, y);
         if (_data.IsDefault)
         {
             string chip = "系统默认";
@@ -196,7 +196,7 @@ internal sealed class WidgetHoverCard : Form
             g.DrawString("当前没有正在发声的应用", fSmall, muted, x, y);
         }
         y += 18 * s;
-        g.DrawString("左键打开 / 关闭面板  ·  按住拖动挂件  ·  右键菜单", fSmall, muted, x, y);
+        g.DrawString("左键打开 / 关闭面板  ·  按住左右拖动挂件  ·  右键菜单", fSmall, muted, x, y);
     }
 
     private static string Ellipsis(string? s, int max)
