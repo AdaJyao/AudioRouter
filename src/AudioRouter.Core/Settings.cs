@@ -19,6 +19,9 @@ public sealed class AppSettings
     public bool TaskbarWidgetHoverCard { get; set; } = true;
     /// <summary>悬停卡片延迟毫秒（0 = 立即）。</summary>
     public int TaskbarWidgetHoverDelayMs { get; set; } = 300;
+    /// <summary>主窗口上次位置（屏幕物理像素）；null = 尚未保存过，首次打开默认贴通知区域。</summary>
+    public int? MainWindowX { get; set; }
+    public int? MainWindowY { get; set; }
 }
 
 public static class SettingsStore

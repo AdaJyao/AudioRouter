@@ -721,7 +721,7 @@ internal sealed class TrayAppContext : ApplicationContext
         return null;
     }
 
-    /// <summary>托盘图标左键：切换面板显示/隐藏（不退出后台）。</summary>
+    /// <summary>托盘图标左键：切换面板显示/隐藏（不退出后台）。打开时始终使用固定的窗口位置（不再按图标位置/通知区域分别定位）。</summary>
     private void ToggleFlyout()
     {
         if (_flyout.Visible)
@@ -729,9 +729,7 @@ internal sealed class TrayAppContext : ApplicationContext
             _flyout.Hide();
             return;
         }
-        var r = GetIconRect();
-        if (r is Rectangle rr && LooksLikeTrayAnchor(rr)) _flyout.ShowAtTray(rr);
-        else ShowFlyout();
+        ShowFlyout();
     }
 
     /// <summary>任务栏挂件左键：点一下打开、再点一下关闭（只隐藏面板，进程继续驻留后台）。</summary>

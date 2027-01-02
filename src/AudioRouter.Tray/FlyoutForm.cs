@@ -36,11 +36,15 @@ internal sealed class FlyoutForm : Form
     private AppListPanel _list = null!;
     private System.Windows.Forms.Timer _timer = null!;
     private ContextMenuStrip _deviceMenu = null!;
-    private Rectangle? _iconRect;
     private bool _menuOpen;
     private bool _justClicked;
     private DateTime _lastDeactivate = DateTime.MinValue;
     private bool _appClosing;
+
+    // 拖动窗口 & 记住位置（v0.7.2）
+    private bool _winDrag;
+    private Point _winDragCursor;
+    private Point _winDragLoc;
 
     // 页面与命中区（逻辑坐标）
     private int _page; // 0 = 应用，1 = 设置
@@ -304,13 +308,12 @@ internal sealed class FlyoutForm : Form
     {
         _ = Handle;
         EnsureInitialized();
-        _iconRect = iconRect;
         if (page >= 0) _page = page == 1 ? 1 : 0;
         _scrollHost.Visible = _page == 0;
         if (Theme.Resolve().IsDark != _theme.IsDark) ApplyTheme();
         RefreshFromHost();
         if (_page == 0) _scrollHost.AutoScrollPosition = new Point(0, 0);
-        PositionNearTray();
+        PositionWindow(iconRect); // 有保存的位置就用保存的（固定不变）；首次才按通知区域定位并保存
         Show();
         Activate();
         if (_page == 0) _list.Focus();
@@ -412,20 +415,36 @@ internal sealed class FlyoutForm : Form
         if (_list != null && _list.Height < listH) _list.Height = Math.Max(_list.TotalHeight, listH);
     }
 
-    private void PositionNearTray()
+    /// <summary>显示前定位：已保存过位置 → 使用保存的位置（每次打开都固定不变）；首次 → 按通知区域锚点定位并保存。</summary>
+    private void PositionWindow(Rectangle? anchor)
+    {
+        var s = SettingsStore.Load();
+        if (s.MainWindowX is int sx && s.MainWindowY is int sy)
+        {
+            var screen = Screen.FromPoint(new Point(sx + Width / 2, sy + Height / 2));
+            var wa = screen.WorkingArea;
+            int x = Math.Clamp(sx, wa.Left, Math.Max(wa.Left, wa.Right - 120));
+            int y = Math.Clamp(sy, wa.Top, Math.Max(wa.Top, wa.Bottom - 80));
+            Location = new Point(x, y);
+            return;
+        }
+        PositionNearTray(anchor);
+        SaveWindowPosition();
+    }
+
+    private void PositionNearTray(Rectangle? trayAnchor)
     {
         int width = Width;
         int formH = Height;
-        Rectangle anchor;
         Screen screen;
-        if (_iconRect is Rectangle r && r.Width > 0 && r.Height > 0)
+        Rectangle anchor;
+        if (trayAnchor is Rectangle r && r.Width > 0 && r.Height > 0)
         {
             anchor = r;
             screen = Screen.FromRectangle(r);
         }
         else
         {
-            // 没有可用的托盘图标矩形（Win11 溢出区 Shell_NotifyIconGetRect 会失败）：贴工作区右下角，不跟随鼠标
             screen = Screen.PrimaryScreen ?? Screen.FromPoint(Cursor.Position);
             anchor = screen.WorkingArea;
         }
@@ -442,10 +461,49 @@ internal sealed class FlyoutForm : Form
         Location = new Point(x, y);
     }
 
+    private void SaveWindowPosition()
+    {
+        try
+        {
+            var s = SettingsStore.Load();
+            s.MainWindowX = Location.X;
+            s.MainWindowY = Location.Y;
+            SettingsStore.Save(s);
+        }
+        catch { }
+    }
+
+    private void ResetWindowPosition()
+    {
+        try
+        {
+            var s = SettingsStore.Load();
+            s.MainWindowX = null;
+            s.MainWindowY = null;
+            SettingsStore.Save(s);
+        }
+        catch { }
+        PositionNearTray(null);
+        SaveWindowPosition();
+        TrayLog.Write("main window position reset");
+        Invalidate(true);
+    }
+
     // ============================================================
     // 绘制辅助
     // ============================================================
-    private Font F(float logicalPx, FontStyle style = FontStyle.Regular) => new("Microsoft YaHei UI", Math.Max(1f, logicalPx * _s), style, GraphicsUnit.Pixel);
+    private Font F(float logicalPx, FontStyle style = FontStyle.Regular)
+        => new("Microsoft YaHei UI", Math.Max(8f, MathF.Round(logicalPx * _s)), style, GraphicsUnit.Pixel);
+
+    private static string? _iconFamily;
+    /// <summary>Win11 用 Segoe Fluent Icons，缺失时回退 Segoe MDL2 Assets。</summary>
+    private static string IconFamily()
+    {
+        if (_iconFamily != null) return _iconFamily;
+        try { _iconFamily = FontFamily.Families.Any(f => f.Name == "Segoe Fluent Icons") ? "Segoe Fluent Icons" : "Segoe MDL2 Assets"; }
+        catch { _iconFamily = "Segoe MDL2 Assets"; }
+        return _iconFamily;
+    }
 
     private static GraphicsPath Rounded(float x, float y, float w, float h, float r)
     {
@@ -460,10 +518,18 @@ internal sealed class FlyoutForm : Form
         return p;
     }
 
+    /// <summary>用 GDI TextRenderer 绘制文字（ClearType，比 GDI+ AntiAlias 锐利），坐标值为逻辑像素。</summary>
     private void Txt(Graphics g, string text, Font f, Brush b, float x, float y)
-        => g.DrawString(text, f, b, x * _s, y * _s, StringFormat.GenericTypographic);
+    {
+        if (string.IsNullOrEmpty(text)) return;
+        var color = b is SolidBrush sb ? sb.Color : Color.Black;
+        TextRenderer.DrawText(g, text, f, new Point((int)Math.Round(x * _s), (int)Math.Round(y * _s)), color,
+            TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+    }
 
-    private float MeasureW(Graphics g, string text, Font f) => g.MeasureString(text, f, 4000, StringFormat.GenericTypographic).Width;
+    /// <summary>测量文字宽度（物理像素）。</summary>
+    private float MeasureW(Graphics g, string text, Font f)
+        => TextRenderer.MeasureText(g, text, f, new Size(4000, 1000), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine).Width;
 
     private static string Ellipsis(string? s, int max)
     {
@@ -514,9 +580,10 @@ internal sealed class FlyoutForm : Form
         using (var b = new SolidBrush(bg)) g.FillPath(b, p);
         using (var pen = new Pen(selected ? t.Accent : t.ButtonBorder, 1f)) g.DrawPath(pen, p);
         using var f = F(9f, selected ? FontStyle.Bold : FontStyle.Regular);
-        var sz = g.MeasureString(label, f, 1000, StringFormat.GenericTypographic);
-        using var tb = new SolidBrush(fg);
-        g.DrawString(label, f, tb, r.X * s + (r.Width * s - sz.Width) / 2f, r.Y * s + (r.Height * s - sz.Height) / 2f, StringFormat.GenericTypographic);
+        var sz = TextRenderer.MeasureText(g, label, f, new Size(1000, 1000), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+        TextRenderer.DrawText(g, label, f,
+            new Point((int)Math.Round(r.X * s + (r.Width * s - sz.Width) / 2f), (int)Math.Round(r.Y * s + (r.Height * s - sz.Height) / 2f)),
+            fg, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
     }
 
     // ============================================================
@@ -526,7 +593,7 @@ internal sealed class FlyoutForm : Form
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit; // 残余 GDI+ 文字也走 ClearType
         var t = _theme;
         float s = _s;
         float W = LogicalW, H = LogicalH;
@@ -543,10 +610,12 @@ internal sealed class FlyoutForm : Form
         {
             if (closeHover) { using var hb = new SolidBrush(t.ButtonHover); g.FillPath(hb, p); }
         }
-        using (var f = F(14f)) using (var b = new SolidBrush(closeHover ? t.Text : t.TextSecondary))
+        using (var f = F(14f))
         {
-            var sz = g.MeasureString("×", f, 200, StringFormat.GenericTypographic);
-            g.DrawString("×", f, b, closeR.X * s + (closeR.Width * s - sz.Width) / 2f, closeR.Y * s + (closeR.Height * s - sz.Height) / 2f, StringFormat.GenericTypographic);
+            var sz = TextRenderer.MeasureText(g, "×", f, new Size(200, 200), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+            TextRenderer.DrawText(g, "×", f,
+                new Point((int)Math.Round(closeR.X * s + (closeR.Width * s - sz.Width) / 2f), (int)Math.Round(closeR.Y * s + (closeR.Height * s - sz.Height) / 2f)),
+                closeHover ? t.Text : t.TextSecondary, TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
         }
         _hits.Add((closeR, () => { Hide(); CloseRequested?.Invoke(); }));
 
@@ -581,9 +650,10 @@ internal sealed class FlyoutForm : Form
             if (selected) { using var b = new SolidBrush(t.Card); g.FillPath(b, p); using var pen = new Pen(t.Border, 1f); g.DrawPath(pen, p); }
             else if (hovered) { using var b = new SolidBrush(t.CardHover); g.FillPath(b, p); }
         }
-        using (var gf = new Font("Segoe MDL2 Assets", 12 * s, FontStyle.Regular, GraphicsUnit.Pixel))
+        using (var gf = new Font(IconFamily(), Math.Max(8f, MathF.Round(12.5f * s)), FontStyle.Regular, GraphicsUnit.Pixel))
         using (var gb = new SolidBrush(selected ? t.Accent : t.TextSecondary))
-            g.DrawString(glyph, gf, gb, (r.X + 14) * s, (r.Y + 10) * s, StringFormat.GenericTypographic);
+            TextRenderer.DrawText(g, glyph, gf, new Point((int)Math.Round((r.X + 14) * s), (int)Math.Round((r.Y + 9) * s)), gb.Color,
+                TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
         using (var f = F(10.5f, selected ? FontStyle.Bold : FontStyle.Regular))
         using (var b = new SolidBrush(selected ? t.Text : t.TextSecondary))
             Txt(g, label, f, b, r.X + 42, r.Y + 9);
@@ -763,6 +833,9 @@ internal sealed class FlyoutForm : Form
             var ub = new RectangleF(cx + cw - 18 - 110, y + 24, 110, 30);
             DrawPill(g, t, ub, "检查更新…", false);
             _hits.Add((ub, () => CheckUpdatesRequested?.Invoke()));
+            var wb = new RectangleF(ub.X - 8 - 120, y + 24, 120, 30);
+            DrawPill(g, t, wb, "重置窗口位置", false);
+            _hits.Add((wb, ResetWindowPosition));
         }
     }
 
@@ -801,9 +874,44 @@ internal sealed class FlyoutForm : Form
     // ============================================================
     // 鼠标命中：侧栏 / 设置控件 / 关闭
     // ============================================================
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        if (e.Button != MouseButtons.Left) return;
+        var p = new PointF(e.X / _s, e.Y / _s);
+        bool onHit = _hits.Any(h => h.R.Contains(p));
+        if (!onHit && IsDragSurface(p.X, p.Y))
+        {
+            _winDrag = true;
+            _winDragCursor = Cursor.Position;
+            _winDragLoc = Location;
+            Capture = true;
+        }
+    }
+
+    /// <summary>可拖动窗口的区域：顶部标题带、侧栏顶部 Logo 区、侧栏底部版本区。</summary>
+    private bool IsDragSurface(float lx, float ly)
+    {
+        if (ly < 68 && lx >= ContentX && lx < LogicalW - 56) return true;
+        if (lx < SidebarW && ly < 96) return true;
+        if (lx < SidebarW && ly > LogicalH - 66) return true;
+        return false;
+    }
+
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
+        if (_winDrag)
+        {
+            var cur = Cursor.Position;
+            int nx = _winDragLoc.X + (cur.X - _winDragCursor.X);
+            int ny = _winDragLoc.Y + (cur.Y - _winDragCursor.Y);
+            var wa = Screen.FromPoint(new Point(nx + Width / 2, ny + Height / 2)).WorkingArea;
+            nx = Math.Clamp(nx, wa.Left - Width + 160, wa.Right - 160);
+            ny = Math.Clamp(ny, wa.Top, wa.Bottom - 60);
+            Location = new Point(nx, ny);
+            return;
+        }
         RectangleF? hot = null;
         var p = new PointF(e.X / _s, e.Y / _s);
         foreach (var (r, _) in _hits)
@@ -823,6 +931,14 @@ internal sealed class FlyoutForm : Form
     {
         base.OnMouseUp(e);
         if (e.Button != MouseButtons.Left) return;
+        if (_winDrag)
+        {
+            _winDrag = false;
+            Capture = false;
+            SaveWindowPosition();
+            TrayLog.Write($"main window moved to {Location.X},{Location.Y}");
+            return;
+        }
         var p = new PointF(e.X / _s, e.Y / _s);
         foreach (var (r, act) in _hits)
         {

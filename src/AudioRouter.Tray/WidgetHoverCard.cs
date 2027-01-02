@@ -91,7 +91,7 @@ internal sealed class WidgetHoverCard : Form
     {
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
         float s = Math.Max(0.9f, DeviceDpi / 96f);
         int w = Width, h = Height;
         var t = _t;
@@ -102,9 +102,9 @@ internal sealed class WidgetHoverCard : Form
 
         float pad = 16 * s;
         float x = pad, y = pad;
-        using var fSmall = new Font("Microsoft YaHei UI", MathF.Max(9f, 9f * s), FontStyle.Regular, GraphicsUnit.Pixel);
-        using var fTitle = new Font("Microsoft YaHei UI", MathF.Max(12f, 12.5f * s), FontStyle.Bold, GraphicsUnit.Pixel);
-        using var fBig = new Font("Microsoft YaHei UI", MathF.Max(22f, 24f * s), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var fSmall = new Font("Microsoft YaHei UI", MathF.Max(9f, MathF.Round(9f * s)), FontStyle.Regular, GraphicsUnit.Pixel);
+        using var fTitle = new Font("Microsoft YaHei UI", MathF.Max(12f, MathF.Round(12.5f * s)), FontStyle.Bold, GraphicsUnit.Pixel);
+        using var fBig = new Font("Microsoft YaHei UI", MathF.Max(22f, MathF.Round(24f * s)), FontStyle.Bold, GraphicsUnit.Pixel);
         using var muted = new SolidBrush(t.TextSecondary);
         using var text = new SolidBrush(t.Text);
 
