@@ -1,4 +1,5 @@
 using System.Drawing;
+using AudioRouter.Core;
 using Microsoft.Win32;
 
 namespace AudioRouter.Tray;
@@ -33,6 +34,13 @@ internal sealed class Theme
         string? forced = Environment.GetEnvironmentVariable("AUDIOROUTER_THEME");
         if (string.Equals(forced, "light", StringComparison.OrdinalIgnoreCase)) return true;
         if (string.Equals(forced, "dark", StringComparison.OrdinalIgnoreCase)) return false;
+        try
+        {
+            string mode = SettingsStore.Load().ThemeMode ?? "system";
+            if (string.Equals(mode, "light", StringComparison.OrdinalIgnoreCase)) return true;
+            if (string.Equals(mode, "dark", StringComparison.OrdinalIgnoreCase)) return false;
+        }
+        catch { }
         return SystemPrefersLight();
     }
 

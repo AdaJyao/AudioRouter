@@ -11,6 +11,14 @@ public sealed class AppSettings
     public string? LastUpdateCheck { get; set; }
     public bool ShowTaskbarWidget { get; set; } = true;
     public bool TaskbarWidgetLabels { get; set; }
+    /// <summary>主题：system（跟随系统）/ light / dark。</summary>
+    public string ThemeMode { get; set; } = "system";
+    /// <summary>任务栏挂件相对默认位置（通知区域左侧）向左的偏移，逻辑像素；由拖动保存，0 = 默认。</summary>
+    public int TaskbarWidgetOffset { get; set; }
+    /// <summary>鼠标悬停挂件时显示详情卡片（借鉴 BatteryHub 的 hover card）。</summary>
+    public bool TaskbarWidgetHoverCard { get; set; } = true;
+    /// <summary>悬停卡片延迟毫秒（0 = 立即）。</summary>
+    public int TaskbarWidgetHoverDelayMs { get; set; } = 300;
 }
 
 public static class SettingsStore

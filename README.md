@@ -19,6 +19,7 @@ Windows 轻量常驻后台的「按应用分配音频输出端点」工具。
 - ✅ v0.6.6 面板点击别处不再自动隐藏（只由 × / Esc / 再次双击切换）；托盘图标注册失败时自动重试并给出诊断日志、失败提示；查明“托盘里没有图标”的原因：从受限目录（沙箱工作区）运行时 `Shell_NotifyIcon` 被拒 `err=5`——见 [面板常驻与托盘注册修复记录.md](面板常驻与托盘注册修复记录.md)
 - ✅ v0.6.7 任务栏挂件左键点一下打开、再点一下关闭（只隐藏面板，进程继续驻留后台）；托盘图标左键同样是开关切换——见 [任务栏挂件点击切换记录.md](任务栏挂件点击切换记录.md)
 - ✅ v0.6.8 修复状态显示滞后/误导：旧端点上残留的 Inactive 会话不再让应用被判成“待生效”；写入后立即重新枚举会话、引擎进入快速复查（350ms）；新增“已固定”状态（已固定但当前没有播放流，下次发声直接生效）；“待生效”只在确实还有正在播放的 Activity 流在其它端点时出现——见 [状态显示滞后修复记录.md](状态显示滞后修复记录.md)
+- ✅ v0.7.0 参考 BatteryHub 全面改造：**任务栏挂件可拖动**（位置记住，重置位置）；**悬停卡片**（端点名、大号电平、电平条、最近 30 秒电平曲线、来源应用）；**设置窗口**（面板标题栏齿轮 / 托盘菜单「设置…」：主题 跟随系统/浅色/深色、开机自启、自动检查更新、挂件显示、端点短名、悬停卡片与延迟、重置挂件位置、检查更新）；主题设置即时生效——见 [BatteryHub化改造记录.md](BatteryHub化改造记录.md)
 - ⏳ 后续（可选）：贴边迷你条、逐会话事件、中文安装向导、代码签名、虚拟音频设备（强制路由/多路输出/通道拆分）
 
 | 暗色主题 | 浅色主题 |
@@ -27,11 +28,15 @@ Windows 轻量常驻后台的「按应用分配音频输出端点」工具。
 
 （旧版界面截图：docs/m2-flyout-pending.png / m2-flyout-active.png）
 
-**任务栏挂件**（v0.6.0 起；v0.6.1 透明紧凑化；v0.6.2 极简环形；设计借鉴 [BatteryHub](https://github.com/ferloom/Wireless-Device-Battery-Monitor)）：直接**透明叠加**在通知区域左侧（无底框，仅悬停时淡高亮），每个正在发声的输出端点一个小「环形电平」挂件（默认不带文字，`taskbarWidgetLabels` 可开启显示端点短名），**左键点一下打开面板、再点一下关闭面板**（只隐藏，主程序继续驻留后台） / 右键菜单；会避开 BatteryHub 等其他任务栏挂件。
+**任务栏挂件**（v0.6.0 起；v0.6.1 透明紧凑化；v0.6.2 极简环形；设计借鉴 [BatteryHub](https://github.com/ferloom/Wireless-Device-Battery-Monitor)）：直接**透明叠加**在通知区域左侧（无底框，仅悬停时淡高亮），每个正在发声的输出端点一个小「环形电平」挂件（默认不带文字，`taskbarWidgetLabels` 可开启显示端点短名），**左键点一下打开面板、再点一下关闭面板**（只隐藏，主程序继续驻留后台） / **按住左右拖动可调整位置（自动记住）** / 右键菜单；**悬停显示详情卡片**（v0.7.0）；会避开 BatteryHub 等其他任务栏挂件。
 
 ![任务栏挂件](docs/v060-strip-taskbar.png)
 
 ![任务栏挂件放大](docs/v060-strip-zoom.png)
+
+**悬停卡片**（v0.7.0，参考 BatteryHub 的 hover card）：鼠标停在挂件上（默认延迟 300ms）弹出，显示端点名、大号电平百分比、电平条、最近 30 秒电平曲线和来源应用；鼠标可移入卡片保持，移开后收起。可由 `AUDIOROUTER_HOVER_PREVIEW=1` 启动时直接预览一次（截图/调试用）。
+
+![悬停卡片](docs/v070-hover-card.png)
 
 **应用图标**（v0.6.3 起，`assets\AudioRouter.ico`，16/20/24/32/40/48/64/128/256 多尺寸）：蓝色圆角方形渐变底 + 白色喇叭与声波，外弧两端各一个青色节点（声音被「路由」到两个输出端点）。用于 exe 文件、托盘图标（按 DPI 取尺寸）、开始菜单/桌面快捷方式、安装向导与卸载项。重新生成：`pwsh -File scripts\make-icon.ps1`。
 
@@ -42,12 +47,12 @@ Windows 轻量常驻后台的「按应用分配音频输出端点」工具。
 **方式一：安装包（推荐）**
 
 ```text
-dist\installer\AudioRouter-Setup-0.6.8.exe
+dist\installer\AudioRouter-Setup-0.7.0.exe
 ```
 
 - 按当前用户安装到 `%LOCALAPPDATA%\Programs\AudioRouter`，不需要管理员权限。
 - 安装时默认勾选「开机自启动」（写入 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\AudioRouter`，命令带 `--autostart`，开机时只驻留托盘、不弹出面板）；可在安装向导里取消，或之后在托盘右键菜单里切换。
-- 静默安装：`AudioRouter-Setup-0.6.8.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS=""`（`/TASKS=""` 关闭自启任务）。
+- 静默安装：`AudioRouter-Setup-0.7.0.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /TASKS=""`（`/TASKS=""` 关闭自启任务）。
 - 卸载：Windows 设置 → 应用，或运行安装目录下的 `unins000.exe`。卸载会移除程序、开始菜单快捷方式和自启项；**用户规则/数据（`%LOCALAPPDATA%\AudioRouter`）默认保留**。
 
 **方式二：直接运行发布单文件**
@@ -71,7 +76,7 @@ dist\win-x64\AudioRouter.Tray.exe --silent
 dotnet build '05-项目\AudioRouter\AudioRouter.sln' -c Release
 # 自包含单文件发布（约 68 MB）→ dist\win-x64\AudioRouter.Tray.exe
 05-项目\AudioRouter\scripts\publish.ps1
-# 编译 Inno Setup 安装包（需要 ISCC.exe）→ dist\installer\AudioRouter-Setup-0.6.8.exe
+# 编译 Inno Setup 安装包（需要 ISCC.exe）→ dist\installer\AudioRouter-Setup-0.7.0.exe
 & 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe' '05-项目\AudioRouter\installer\AudioRouter.iss'
 ```
 
@@ -87,7 +92,8 @@ dotnet build '05-项目\AudioRouter\AudioRouter.sln' -c Release
 - **浮窗**（卡片式）：每个应用一张圆角卡片 —— 应用图标 + 名称 + 状态胶囊；**端点选择器**（点开选择目标端点，或「跟随系统默认」）；**清除**（删除规则并取消固定）；**静音图标按钮**（矢量喇叭/静音叉）；**音量滑块** + 百分比；**峰值条**；需要时的状态提示行。失焦 / Esc / 右上角 × 自动隐藏。
 - **主题跟随系统**：按 `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme` 自动选择明/暗配色；系统切换主题时浮窗、设备菜单、托盘菜单实时重涂（监听 `WM_SETTINGCHANGE`）。测试/截图可用环境变量 `AUDIOROUTER_THEME=light|dark` 强制主题。
 - **更新**：右键托盘 →「检查更新…」。应用从 GitHub Releases 的最新 `latest.json` 清单比较版本；有新版时弹出说明并确认 → 显示下载进度窗口 → 下载完成后校验 SHA-256 与 PE 子系统 → 自替换 `AudioRouter.Tray.exe` 并自动重启（无需管理员、不弹 cmd）。「自动检查更新」默认开启：启动约 9 秒后检查一次、每 24 小时最多一次，发现新版仅弹托盘气泡提醒（不会自动安装）；可在右键菜单切换开关。
-- **任务栏挂件**（v0.6.0 起；v0.6.1 透明紧凑化；v0.6.2 极简环形）：直接透明叠加在任务栏通知区域左侧（无底框，仅悬停时淡高亮），每个正在发声的输出端点一个**小环形电平**挂件（最多 3 个 + `+N`），默认不显示文字；`settings.json` 设 `"taskbarWidgetLabels": true` 可在环形旁显示端点短名。颜色跟随任务栏明暗；自动避开其他任务栏挂件（如 BatteryHub）；任务栏自动隐藏 / 全屏应用 / 竖排任务栏时自动隐藏。**左键点挂件 = 切换面板开关**（点一下打开、再点一下关闭，只隐藏面板不退出后台；v0.6.7 起）；右键打开托盘菜单；右键菜单「任务栏挂件」可开关（`settings.json` 的 `showTaskbarWidget`，默认 `true`）。托盘图标左键同理也是开关切换。
+- **任务栏挂件**（v0.6.0 起；v0.6.1 透明紧凑化；v0.6.2 极简环形）：直接透明叠加在任务栏通知区域左侧（无底框，仅悬停时淡高亮），每个正在发声的输出端点一个**小环形电平**挂件（最多 3 个 + `+N`），默认不显示文字；`settings.json` 设 `"taskbarWidgetLabels": true` 可在环形旁显示端点短名。颜色跟随任务栏明暗；自动避开其他任务栏挂件（如 BatteryHub）；任务栏自动隐藏 / 全屏应用 / 竖排任务栏时自动隐藏。**左键点挂件 = 切换面板开关**（点一下打开、再点一下关闭，只隐藏面板不退出后台；v0.6.7 起）；**按住挂件左右拖动 = 改变位置**（松开后保存 `taskbarWidgetOffset` 逻辑像素偏移，下次启动保持；在设置里可重置）；**悬停 = 详情卡片**（默认延迟 300ms，可设 立即/300/500/1000ms，可关闭；卡片含端点、电平、最近 30 秒曲线与来源应用）；右键打开托盘菜单；右键菜单「任务栏挂件」可开关（`settings.json` 的 `showTaskbarWidget`，默认 `true`）。托盘图标左键同理也是开关切换。
+- **设置窗口**（v0.7.0，参考 BatteryHub）：点面板标题栏的 **⚙** 或托盘菜单「设置…」打开。分组：**外观**（主题：跟随系统 / 浅色 / 深色，面板和设置窗口即时换主题；任务栏挂件始终跟随任务栏明暗）；**系统**（开机自启、自动检查更新）；**任务栏挂件**（显示挂件、端点短名、悬停卡片、悬停延迟、重置挂件位置）；**更新与关于**（版本、检查更新…）。改动即时保存生效。
 - 浮窗可见时每 350ms 主动刷新快照（峰值条、状态）；隐藏时由事件唤醒 + 兜底轮询。
 
 ## 目录结构
@@ -99,7 +105,7 @@ dotnet build '05-项目\AudioRouter\AudioRouter.sln' -c Release
 ├─ AudioRouter.sln
 ├─ docs\                         界面截图与图标预览（app-icon-preview.png）
 ├─ assets\                       应用图标：AudioRouter.ico（多尺寸）、AudioRouter-256.png / -48.png
-├─ dist\                         发布产物（win-x64\AudioRouter.Tray.exe、installer\AudioRouter-Setup-0.6.8.exe）
+├─ dist\                         发布产物（win-x64\AudioRouter.Tray.exe、installer\AudioRouter-Setup-0.7.0.exe）
 ├─ scripts\make-icon.ps1         生成多尺寸应用图标（ICO/PNG/预览表）
 ├─ scripts\publish.ps1           自包含单文件发布脚本（发布时移除未使用的 WPF 原生库，避免 %TEMP% 自解压）
 ├─ scripts\release.ps1           发布：构建 + 代码签名 + 安装包 + dist\latest.json（含 sha256/size/URL）
@@ -121,7 +127,7 @@ dotnet build '05-项目\AudioRouter\AudioRouter.sln' -c Release
 │  │   ├─ UpdateService.cs       更新清单拉取、版本比较、下载、SHA-256 / PE 校验
 │  │   └─ Elevation.cs           提权检测
 │  ├─ AudioRouter.Cli\           命令行 + 无界面 daemon
-│  └─ AudioRouter.Tray\          托盘 + 浮窗 + 内嵌引擎宿主（WinForms；Theme.cs 明/暗主题，AppListPanel 卡片列表，UpdateProgressForm 更新进度，TaskbarStrip.cs 任务栏挂件）
+│  └─ AudioRouter.Tray\          托盘 + 浮窗 + 内嵌引擎宿主（WinForms；Theme.cs 明/暗主题，AppListPanel 卡片列表，UpdateProgressForm 更新进度，TaskbarStrip.cs 任务栏挂件，WidgetHoverCard.cs 悬停卡片，SettingsForm.cs 设置窗口）
 └─ .ref\src\winappaudiorouter\   参考实现源码副本（MIT）
 ```
 
@@ -160,7 +166,7 @@ $cli = '05-项目\AudioRouter\src\AudioRouter.Cli\bin\Release\net8.0\AudioRouter
 | 文件 | 说明 |
 |---|---|
 | `rules.json` | 规则表：`appKey -> { endpointId, endpointName, displayName, updatedAt }`，原子写 |
-| `settings.json` | 应用设置：`hintShown`、`autoCheckUpdates`（默认 true）、`lastUpdateCheck`、`showTaskbarWidget`（默认 true）、`taskbarWidgetLabels`（默认 false，是否在挂件旁显示端点短名） |
+| `settings.json` | 应用设置：`hintShown`、`autoCheckUpdates`（默认 true）、`lastUpdateCheck`、`showTaskbarWidget`（默认 true）、`taskbarWidgetLabels`（默认 false，是否在挂件旁显示端点短名）、`themeMode`（`system`/`light`/`dark`，v0.7.0）、`taskbarWidgetOffset`（挂件相对默认位置向左的逻辑像素偏移，拖动保存）、`taskbarWidgetHoverCard`（默认 true，悬停卡片）、`taskbarWidgetHoverDelayMs`（默认 300） |
 | `updates\` | 更新下载目录（`AudioRouter-<版本>.exe`，替换前校验 SHA-256；更新后可删） |
 | `status.json` | 引擎每轮协调后的 `ReconcileReport` 快照（UI 数据源） |
 | `daemon.pid` | 当前引擎进程 pid（Tray 或 CLI daemon；强杀可能残留，下次启动覆盖） |

@@ -26,7 +26,7 @@ internal sealed class TaskbarStrip : IDisposable
     private const uint WS_EX_LAYERED = 0x00080000, WS_EX_TOOLWINDOW = 0x00000080, WS_EX_TOPMOST = 0x00000008, WS_EX_NOACTIVATE = 0x08000000;
     private const uint SWP_NOSIZE = 0x0001, SWP_NOMOVE = 0x0002, SWP_NOACTIVATE = 0x0010, SWP_SHOWWINDOW = 0x0040;
     private const int SW_HIDE = 0;
-    private const uint WM_DESTROY = 0x0002, WM_MOUSEMOVE = 0x0200, WM_LBUTTONUP = 0x0202, WM_RBUTTONUP = 0x0205;
+    private const uint WM_DESTROY = 0x0002, WM_MOUSEMOVE = 0x0200, WM_LBUTTONDOWN = 0x0201, WM_LBUTTONUP = 0x0202, WM_RBUTTONUP = 0x0205;
     private const uint WM_MOUSELEAVE = 0x02A3, WM_MOUSEACTIVATE = 0x0021, WM_NCDESTROY = 0x0082;
     private const uint TME_LEAVE = 0x00000002;
     private const uint ULW_ALPHA = 2;
@@ -87,6 +87,9 @@ internal sealed class TaskbarStrip : IDisposable
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(IntPtr hWnd);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetClassNameW(IntPtr hWnd, StringBuilder sb, int max);
+    [DllImport("user32.dll")] private static extern IntPtr SetCapture(IntPtr hWnd);
+    [DllImport("user32.dll")] private static extern bool ReleaseCapture();
+    [DllImport("user32.dll")] private static extern bool GetCursorPos(out POINT pt);
     [DllImport("user32.dll")] private static extern IntPtr GetDC(IntPtr hWnd);
     [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
     [DllImport("user32.dll", SetLastError = true)]
@@ -121,11 +124,21 @@ internal sealed class TaskbarStrip : IDisposable
 
     private readonly Action _leftClick;
     private readonly Action _rightClick;
+    private readonly Action<bool>? _hoverChanged;
+    private readonly Action<int>? _offsetChanged;
     private IntPtr _hwnd;
     private IntPtr _owner;
     private bool _disposed;
     private bool _loggedShown;
     private bool _hover;
+
+    // 拖动 & 位置偏移（相对默认位置的逻辑像素，向左为正）
+    private bool _dragging;
+    private bool _dragMoved;
+    private POINT _dragStartCursor;
+    private int _dragStartWindowX;
+    private int? _dragXOverride;
+    private float _offsetLogical;
 
     // 最近一次渲染参数（悬停状态变化时用同样参数立即重绘）
     private List<Widget>? _lastWidgets;
@@ -134,12 +147,47 @@ internal sealed class TaskbarStrip : IDisposable
     private float _lastScale;
     private bool _lastLight;
     private bool _hasLast;
+    private int _lastWindowX, _windowWidth = 1, _windowHeight = 1;
 
-    public TaskbarStrip(Action leftClick, Action rightClick)
+    public TaskbarStrip(Action leftClick, Action rightClick, Action<bool>? hoverChanged = null, Action<int>? offsetChanged = null)
     {
         _leftClick = leftClick;
         _rightClick = rightClick;
+        _hoverChanged = hoverChanged;
+        _offsetChanged = offsetChanged;
     }
+
+    /// <summary>是否正在悬停（供悬停卡片判断）。</summary>
+    public bool IsHover => _hover;
+
+    /// <summary>当前挂件窗口矩形（供悬停卡片定位）；不可见时返回 null。</summary>
+    public Rectangle? CurrentBounds
+    {
+        get
+        {
+            try
+            {
+                if (_hwnd == IntPtr.Zero || !IsWindow(_hwnd) || !IsWindowVisible(_hwnd)) return null;
+                return GetWindowRect(_hwnd, out RECT r) ? Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom) : null;
+            }
+            catch { return null; }
+        }
+    }
+
+    /// <summary>设置挂件相对默认位置的偏移（逻辑像素，向左为正；0 = 默认位置）。</summary>
+    public void SetOffset(float logicalPx) => _offsetLogical = Math.Max(0f, logicalPx);
+
+    private static int BaseX(Rectangle taskbar, Rectangle tray, int width, float scale)
+    {
+        int rightEdge = tray.Width > 0 ? tray.Left : taskbar.Right - (int)Math.Round(230 * scale);
+        return rightEdge - width - (int)Math.Round(6 * scale);
+    }
+
+    /// <summary>拖动中的新窗口 X：起始位置 + 光标水平位移，并限制在任务栏内（纯函数，便于单测）。</summary>
+    internal static int DragX(int startWindowX, int cursorDx, int minX, int maxX) => Math.Clamp(startWindowX + cursorDx, minX, maxX);
+
+    /// <summary>拖动结束后的位置偏移（逻辑像素，向左为正，0 = 默认位置；纯函数）。</summary>
+    internal static int LogicalOffsetFromDrag(int baseX, int finalX, float scale) => (int)Math.Round(Math.Max(0f, (baseX - finalX) / Math.Max(0.5f, scale)));
 
     private static void EnsureClass()
     {
@@ -174,23 +222,69 @@ internal sealed class TaskbarStrip : IDisposable
         {
             case WM_MOUSEACTIVATE:
                 return new IntPtr(3); // MA_NOACTIVATE
+            case WM_LBUTTONDOWN:
+                // 按住挂件开始拖动（左右移动）；松开时位移很小则按“左键点击”处理
+                if (_hwnd != IntPtr.Zero && _hasLast)
+                {
+                    _dragging = true;
+                    _dragMoved = false;
+                    _dragXOverride = null;
+                    GetCursorPos(out _dragStartCursor);
+                    _dragStartWindowX = _lastWindowX;
+                    SetCapture(hWnd);
+                    TrayLog.Write($"strip: down x={_lastWindowX} cur={_dragStartCursor.X},{_dragStartCursor.Y}");
+                }
+                return IntPtr.Zero;
             case WM_MOUSEMOVE:
+                if (_dragging)
+                {
+                    GetCursorPos(out POINT cur);
+                    int dx = cur.X - _dragStartCursor.X;
+                    if (Math.Abs(dx) > 2) _dragMoved = true;
+                    int minX = _lastTaskbar.Left + 2;
+                    int maxX = Math.Max(minX, _lastTray.Width > 0 ? _lastTray.Left - _windowWidth - 2 : _lastTaskbar.Right - _windowWidth - 2);
+                    _dragXOverride = DragX(_dragStartWindowX, dx, minX, maxX);
+                    TrayLog.Write($"strip: drag dx={dx} -> x={_dragXOverride}");
+                    Repaint();
+                    return IntPtr.Zero;
+                }
                 if (!_hover)
                 {
                     _hover = true;
                     var tme = new TRACKMOUSEEVENT { cbSize = (uint)Marshal.SizeOf<TRACKMOUSEEVENT>(), dwFlags = TME_LEAVE, hwndTrack = hWnd };
                     TrackMouseEvent(ref tme);
+                    try { _hoverChanged?.Invoke(true); } catch { }
                     Repaint();
                 }
                 return IntPtr.Zero;
             case WM_MOUSELEAVE:
+                if (_dragging) return IntPtr.Zero;
                 if (_hover)
                 {
                     _hover = false;
+                    try { _hoverChanged?.Invoke(false); } catch { }
                     Repaint();
                 }
                 return IntPtr.Zero;
             case WM_LBUTTONUP:
+                if (_dragging)
+                {
+                    _dragging = false;
+                    try { ReleaseCapture(); } catch { }
+                    int finalX = _dragXOverride ?? _lastWindowX;
+                    _dragXOverride = null;
+                    TrayLog.Write($"strip: up moved={_dragMoved} finalX={finalX}");
+                    if (_dragMoved)
+                    {
+                        // 拖动结束：换算为相对默认位置的逻辑像素偏移并交给宿主保存
+                        int baseX = BaseX(_lastTaskbar, _lastTray, _windowWidth, _lastScale);
+                        int off = LogicalOffsetFromDrag(baseX, finalX, _lastScale);
+                        _offsetLogical = off;
+                        try { _offsetChanged?.Invoke(off); } catch { }
+                        Repaint();
+                        return IntPtr.Zero;
+                    }
+                }
                 try { _leftClick(); } catch { }
                 return IntPtr.Zero;
             case WM_RBUTTONUP:
@@ -233,7 +327,13 @@ internal sealed class TaskbarStrip : IDisposable
     {
         try
         {
-            _hover = false;
+            if (_dragging) { _dragging = false; try { ReleaseCapture(); } catch { } }
+            if (_hover)
+            {
+                _hover = false;
+                try { _hoverChanged?.Invoke(false); } catch { }
+            }
+            _dragXOverride = null;
             if (_hwnd != IntPtr.Zero && IsWindow(_hwnd) && IsWindowVisible(_hwnd)) ShowWindow(_hwnd, SW_HIDE);
         }
         catch { }
@@ -364,11 +464,19 @@ internal sealed class TaskbarStrip : IDisposable
         int maxH = taskbar.Height - (int)Math.Round(16 * s);
         if (maxH >= (int)Math.Round(16 * s) && height > maxH) height = maxH;
 
-        int rightEdge = tray.Width > 0 ? tray.Left : taskbar.Right - (int)Math.Round(230 * s);
-        int x = rightEdge - width - (int)Math.Round(6 * s);
+        _windowWidth = width;
+        _windowHeight = height;
+        int baseX = BaseX(taskbar, tray, width, s);
+        int x = baseX - (int)Math.Round(_offsetLogical * s); // 用户拖动保存的偏移
+        if (_dragXOverride is int dragX) x = dragX;            // 拖动中的实时位置
+        int minX = taskbar.Left + 2;
+        int maxX = Math.Max(minX, baseX);
+        if (x > maxX) x = maxX;
+        if (x < minX) x = minX;
         int y = taskbar.Top + (taskbar.Height - height) / 2;
         x = AvoidOverlap(taskbarHwnd, taskbar, x, y, width, height, (int)Math.Round(6 * s));
         if (x < taskbar.Left + 2) { Hide(); return; }
+        _lastWindowX = x;
 
         using var bmp = new Bitmap(width, height, PixelFormat.Format32bppPArgb);
         using var g = Graphics.FromImage(bmp);

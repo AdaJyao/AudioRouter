@@ -29,6 +29,7 @@ internal sealed class FlyoutForm : Form
     private Label _title = null!;
     private Label _subtitle = null!;
     private Button _close = null!;
+    private Button _settings = null!;
     private System.Windows.Forms.Timer _timer = null!;
     private ContextMenuStrip _deviceMenu = null!;
     private Rectangle? _iconRect;
@@ -41,6 +42,9 @@ internal sealed class FlyoutForm : Form
 
     /// <summary>用户点了面板右上角的 ×（只隐藏面板，程序继续驻留托盘）。</summary>
     public event Action? CloseRequested;
+
+    /// <summary>点了标题栏的齿轮：打开设置窗口。</summary>
+    public event Action? SettingsRequested;
 
     public FlyoutForm(EngineHost host, Icon icon)
     {
@@ -196,8 +200,18 @@ internal sealed class FlyoutForm : Form
         _close.FlatAppearance.MouseOverBackColor = t.ButtonHover;
         _close.FlatAppearance.MouseDownBackColor = t.Button;
         _close.Click += (_, _) => { Hide(); CloseRequested?.Invoke(); };
+        _settings = new Button
+        {
+            Text = "⚙", FlatStyle = FlatStyle.Flat, TabStop = false, ForeColor = t.TextSecondary,
+            BackColor = t.Bg, Font = new Font("Segoe UI Symbol", 12.5f), Cursor = Cursors.Hand,
+        };
+        _settings.FlatAppearance.BorderSize = 0;
+        _settings.FlatAppearance.MouseOverBackColor = t.ButtonHover;
+        _settings.FlatAppearance.MouseDownBackColor = t.Button;
+        _settings.Click += (_, _) => SettingsRequested?.Invoke();
         Controls.Add(_title);
         Controls.Add(_subtitle);
+        Controls.Add(_settings);
         Controls.Add(_close);
 
         _list = new AppListPanel(_s, t) { Location = new Point(0, 0), Size = new Size(listWidth, 80) };
@@ -259,6 +273,10 @@ internal sealed class FlyoutForm : Form
         _close.BackColor = t.Bg;
         _close.FlatAppearance.MouseOverBackColor = t.ButtonHover;
         _close.FlatAppearance.MouseDownBackColor = t.Button;
+        _settings.ForeColor = t.TextSecondary;
+        _settings.BackColor = t.Bg;
+        _settings.FlatAppearance.MouseOverBackColor = t.ButtonHover;
+        _settings.FlatAppearance.MouseDownBackColor = t.Button;
         _divider.BackColor = t.Divider;
         _scrollHost.BackColor = t.Bg;
         _list.ApplyTheme(t);
@@ -271,6 +289,26 @@ internal sealed class FlyoutForm : Form
         try
         {
             if (_scrollHost.IsHandleCreated) SetWindowTheme(_scrollHost.Handle, _theme.IsDark ? "DarkMode_Explorer" : "Explorer", null);
+        }
+        catch { }
+    }
+
+    /// <summary>设置窗口修改了主题/挂件选项后调用：立即重新应用主题并刷新（v0.7.0）。</summary>
+    public void RefreshThemeFromSettings()
+    {
+        try
+        {
+            var preferred = Theme.Resolve();
+            if (preferred.IsDark != _theme.IsDark)
+            {
+                ApplyTheme();
+                _host.Signal();
+                if (Visible) RefreshFromHost();
+            }
+            else
+            {
+                ApplyNativeTheme();
+            }
         }
         catch { }
     }
@@ -364,6 +402,8 @@ internal sealed class FlyoutForm : Form
         int cs = (int)Math.Round(30 * _s);
         _close.Size = new Size(cs, cs);
         _close.Location = new Point(width - cs - (int)Math.Round(10 * _s), (int)Math.Round(15 * _s));
+        _settings.Size = new Size(cs, cs);
+        _settings.Location = new Point(width - cs * 2 - (int)Math.Round(14 * _s), (int)Math.Round(15 * _s));
     }
 
     private void PositionNearTray()

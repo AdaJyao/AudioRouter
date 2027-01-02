@@ -31,6 +31,13 @@ internal sealed class TrayAppContext : ApplicationContext
     private bool _closeHintShown;
     private System.Windows.Forms.Timer? _iconRetryTimer;
     private int _iconAddRetries;
+    private readonly WidgetHoverCard _hoverCard;
+    private readonly System.Windows.Forms.Timer _hoverShowTimer, _hoverHideTimer;
+    private readonly Dictionary<string, List<float>> _peakHistory = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<string> _stripKeys = new();
+    private readonly List<TaskbarStrip.Widget> _stripWidgets = new();
+    private readonly Dictionary<string, string> _stripNames = new(StringComparer.OrdinalIgnoreCase);
+    private bool _cardPointerInside;
     private readonly string _currentVersion = typeof(TrayAppContext).Assembly.GetName().Version?.ToString(3) ?? "0.0.0";
 
     public TrayAppContext(bool showOnStart, Mutex singleMutex)
@@ -51,6 +58,9 @@ internal sealed class TrayAppContext : ApplicationContext
         _menu = MenuStyle.Create(theme);
         var open = MenuStyle.Item("打开面板", theme);
         open.Click += (_, _) => ShowFlyout();
+
+        var settingsItem = MenuStyle.Item("设置…", theme);
+        settingsItem.Click += (_, _) => OpenSettings();
 
         var checkUpdate = MenuStyle.Item("检查更新…", theme);
         checkUpdate.Click += (_, _) => CheckForUpdatesAsync(manual: true);
@@ -77,6 +87,7 @@ internal sealed class TrayAppContext : ApplicationContext
         exit.Click += (_, _) => ExitApp();
 
         _menu.Items.Add(open);
+        _menu.Items.Add(settingsItem);
         _menu.Items.Add(new ToolStripSeparator());
         _menu.Items.Add(checkUpdate);
         _menu.Items.Add(_autoUpdateItem);
@@ -95,12 +106,47 @@ internal sealed class TrayAppContext : ApplicationContext
 
         _flyout = new FlyoutForm(_host, _icon);
         _flyout.CloseRequested += OnFlyoutCloseRequested;
+        _flyout.SettingsRequested += OpenSettings;
 
         // 再次启动 exe（单实例）：新实例 Set 这个命名事件 → 本实例弹出现有浮窗
         _showEvent = new EventWaitHandle(false, EventResetMode.AutoReset, Program.ShowEventName);
         _showWait = ThreadPool.RegisterWaitForSingleObject(_showEvent, OnShowSignal, null, Timeout.Infinite, executeOnlyOnce: false);
 
-        _strip = new TaskbarStrip(ToggleFlyoutFromStrip, () => ShowTrayMenu());
+        _strip = new TaskbarStrip(ToggleFlyoutFromStrip, () => ShowTrayMenu(), OnStripHover, OnWidgetOffsetChanged);
+
+        // 悬停卡片（BatteryHub 风格）：悬停挂件延迟后显示，鼠标可移入卡片保持
+        _hoverCard = new WidgetHoverCard();
+        _hoverCard.HoverEnter += () => { _hoverHideTimer.Stop(); _cardPointerInside = true; };
+        _hoverCard.HoverLeave += () => { _cardPointerInside = false; ScheduleHoverCardHide(); };
+        _hoverShowTimer = new System.Windows.Forms.Timer();
+        _hoverShowTimer.Tick += (_, _) => ShowHoverCardNow();
+        _hoverHideTimer = new System.Windows.Forms.Timer { Interval = 220 };
+        _hoverHideTimer.Tick += (_, _) =>
+        {
+            _hoverHideTimer.Stop();
+            if (!_cardPointerInside && !_strip.IsHover) _hoverCard.Hide();
+        };
+        // 调试/截图用：AUDIOROUTER_HOVER_PREVIEW=1 时启动后直接展示一次悬停卡片（无法移动鼠标的环境也能验证绘制）
+        if (Environment.GetEnvironmentVariable("AUDIOROUTER_HOVER_PREVIEW") == "1")
+        {
+            var previewTimer = new System.Windows.Forms.Timer { Interval = 1500 };
+            previewTimer.Tick += (_, _) =>
+            {
+                previewTimer.Stop();
+                previewTimer.Dispose();
+                try
+                {
+                    var wa = Screen.PrimaryScreen!.WorkingArea;
+                    var b = _strip.CurrentBounds ?? new Rectangle(wa.Right - 160, wa.Bottom - 60, 26, 30);
+                    _hoverCard.UpdateData(BuildHoverCardData());
+                    _hoverCard.ShowNear(b);
+                    TrayLog.Write("hovercard: preview shown");
+                }
+                catch (Exception ex) { TrayLog.Write("hoverpreview: " + ex.Message); }
+            };
+            previewTimer.Start();
+        }
+
         _stripTimer = new System.Windows.Forms.Timer { Interval = 500 };
         _stripTimer.Tick += (_, _) => UpdateTaskbarStrip();
         _stripTimer.Start();
@@ -307,6 +353,7 @@ internal sealed class TrayAppContext : ApplicationContext
 
             _updating = true;
             _flyout.Hide();
+            StopHoverUi();
             try { _stripTimer.Stop(); _strip.Dispose(); } catch { }
             RemoveIcon();
             _host.Dispose();
@@ -390,10 +437,14 @@ internal sealed class TrayAppContext : ApplicationContext
             }
             bool labels = s.TaskbarWidgetLabels;
             var widgets = new List<TaskbarStrip.Widget>();
+            var widgetKeys = new List<string>();
             if (order.Count > 0)
             {
                 foreach (var key in order.OrderByDescending(k => peaks[k]).Take(3))
+                {
+                    widgetKeys.Add(key);
                     widgets.Add(new TaskbarStrip.Widget(labels ? TaskbarStrip.ShortName(names[key]) : "", peaks[key]));
+                }
                 if (order.Count > 3) widgets.Add(new TaskbarStrip.Widget($"+{order.Count - 3}", 0f));
                 _host.Signal(); // 条带可见期间每 500ms 刷新一轮峰值
             }
@@ -401,15 +452,175 @@ internal sealed class TrayAppContext : ApplicationContext
             {
                 var def = report.Endpoints.FirstOrDefault(e => e.IsDefault) ?? report.Endpoints.FirstOrDefault();
                 if (def == null) { _strip.Hide(); return; }
+                string dk = def.Id;
+                names[dk] = def.Name;
+                peaks[dk] = 0f;
+                widgetKeys.Add(dk);
                 widgets.Add(new TaskbarStrip.Widget(labels ? TaskbarStrip.ShortName(def.Name) : "", 0f));
             }
+
+            // 记录挂件数据供悬停卡片使用；更新每个端点的电平历史（60 × 500ms = 最近 30 秒）
+            _stripWidgets.Clear(); _stripWidgets.AddRange(widgets);
+            _stripKeys.Clear(); _stripKeys.AddRange(widgetKeys);
+            _stripNames.Clear();
+            foreach (var kv in names) _stripNames[kv.Key] = kv.Value;
+            foreach (var key in widgetKeys)
+            {
+                if (!_peakHistory.TryGetValue(key, out var hist)) { hist = new List<float>(60); _peakHistory[key] = hist; }
+                hist.Add(peaks.TryGetValue(key, out var pk) ? pk : 0f);
+                if (hist.Count > 60) hist.RemoveRange(0, hist.Count - 60);
+            }
+
+            _strip.SetOffset(s.TaskbarWidgetOffset);
             _strip.Render(widgets, tb, taskbar, tray, scale, Theme.TaskbarPrefersLight());
+            if (_hoverCard.Visible) _hoverCard.UpdateData(BuildHoverCardData());
         }
         catch (Exception ex)
         {
             TrayLog.Write("strip: update error: " + ex.Message);
             try { _strip.Hide(); } catch { }
         }
+    }
+
+    // ---------- 悬停卡片 / 挂件拖动 / 设置（v0.7.0，参考 BatteryHub） ----------
+    private void OnStripHover(bool hover)
+    {
+        try
+        {
+            var s = SettingsStore.Load();
+            TrayLog.Write($"hover: {hover} cardOpt={s.TaskbarWidgetHoverCard} delay={s.TaskbarWidgetHoverDelayMs}");
+            if (hover)
+            {
+                if (!s.TaskbarWidgetHoverCard) return;
+                _hoverHideTimer.Stop();
+                _cardPointerInside = false;
+                _hoverShowTimer.Interval = Math.Clamp(s.TaskbarWidgetHoverDelayMs, 1, 5000);
+                _hoverShowTimer.Stop();
+                _hoverShowTimer.Start();
+            }
+            else
+            {
+                _hoverShowTimer.Stop();
+                ScheduleHoverCardHide();
+            }
+        }
+        catch { }
+    }
+
+    private void ShowHoverCardNow()
+    {
+        _hoverShowTimer.Stop();
+        try
+        {
+            var s = SettingsStore.Load();
+            if (!s.TaskbarWidgetHoverCard || !_strip.IsHover) { TrayLog.Write($"hovercard: skip opt={s.TaskbarWidgetHoverCard} stripHover={_strip.IsHover}"); return; }
+            var bounds = _strip.CurrentBounds;
+            if (bounds == null) { TrayLog.Write("hovercard: skip bounds=null"); return; }
+            _hoverCard.UpdateData(BuildHoverCardData());
+            _hoverCard.ShowNear(bounds.Value);
+            TrayLog.Write($"hovercard: shown near {bounds.Value}");
+        }
+        catch (Exception ex) { TrayLog.Write("hovercard: " + ex.Message); }
+    }
+
+    private void ScheduleHoverCardHide()
+    {
+        if (!_hoverCard.Visible) return;
+        _hoverHideTimer.Stop();
+        _hoverHideTimer.Start();
+    }
+
+    private WidgetHoverCard.Data BuildHoverCardData()
+    {
+        var d = new WidgetHoverCard.Data();
+        string key = _stripKeys.FirstOrDefault() ?? "";
+        int idx = 0;
+        TaskbarStrip.Widget? w = _stripWidgets.Count > 0 ? _stripWidgets[0] : null;
+        d.Level = w?.Level ?? 0f;
+        if (string.IsNullOrEmpty(key))
+        {
+            d.EndpointName = "音频输出";
+            return d;
+        }
+        d.EndpointName = _stripNames.TryGetValue(key, out var n) ? n : key;
+        var report = _host.GetReport();
+        if (report != null)
+        {
+            d.IsDefault = report.Endpoints.Any(e => e.IsDefault && string.Equals(e.Id, key, StringComparison.OrdinalIgnoreCase));
+            var src = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+            foreach (var app in report.Apps)
+            {
+                foreach (var ss in app.Sessions)
+                {
+                    if (ss.SessionState != "Active") continue;
+                    string k2 = string.IsNullOrEmpty(ss.EndpointId) ? ss.EndpointName : ss.EndpointId;
+                    if (!string.Equals(k2, key, StringComparison.OrdinalIgnoreCase)) continue;
+                    src[app.Name] = Math.Max(src.TryGetValue(app.Name, out var p) ? p : 0f, ss.Peak);
+                }
+            }
+            d.Sources = src.OrderByDescending(kv => kv.Value).Take(3).Select(kv => new WidgetHoverCard.Source(kv.Key, kv.Value)).ToList();
+        }
+        if (_peakHistory.TryGetValue(key, out var hist)) d.History = hist.ToArray();
+        return d;
+    }
+
+    private void OnWidgetOffsetChanged(int logicalPx)
+    {
+        try
+        {
+            var s = SettingsStore.Load();
+            s.TaskbarWidgetOffset = Math.Max(0, logicalPx);
+            SettingsStore.Save(s);
+            TrayLog.Write($"strip: dragged offsetLogical={s.TaskbarWidgetOffset}");
+        }
+        catch { }
+    }
+
+    private void OpenSettings()
+    {
+        try
+        {
+            using var dlg = new SettingsForm(RefreshAfterSettings, ResetWidgetPosition, () => CheckForUpdatesAsync(manual: true));
+            TrayLog.Write("settings opened");
+            if (_flyout.Visible) dlg.ShowDialog(_flyout); else dlg.ShowDialog();
+        }
+        catch (Exception ex)
+        {
+            TrayLog.Write("settings error: " + ex.Message);
+            MessageBox.Show("打开设置失败：" + ex.Message, "AudioRouter", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+    }
+
+    private void ResetWidgetPosition()
+    {
+        try
+        {
+            var s = SettingsStore.Load();
+            s.TaskbarWidgetOffset = 0;
+            SettingsStore.Save(s);
+            _strip.SetOffset(0f);
+            UpdateTaskbarStrip();
+            TrayLog.Write("strip: position reset");
+        }
+        catch { }
+    }
+
+    private void RefreshAfterSettings()
+    {
+        try
+        {
+            _flyout.RefreshThemeFromSettings();
+            if (!SettingsStore.Load().TaskbarWidgetHoverCard) _hoverCard.Hide();
+            UpdateTaskbarStrip();
+        }
+        catch { }
+    }
+
+    private void StopHoverUi()
+    {
+        try { _hoverShowTimer.Stop(); _hoverShowTimer.Dispose(); } catch { }
+        try { _hoverHideTimer.Stop(); _hoverHideTimer.Dispose(); } catch { }
+        try { _hoverCard.Dispose(); } catch { }
     }
 
     // ---------- 托盘基础 ----------
@@ -536,6 +747,8 @@ internal sealed class TrayAppContext : ApplicationContext
 
     private void ShowFlyout()
     {
+        // 打开面板时收起悬停卡片（避免和面板重叠）
+        try { _hoverShowTimer.Stop(); _hoverHideTimer.Stop(); _hoverCard.Hide(); } catch { }
         // Win11 把托盘图标收进溢出区时 Shell_NotifyIconGetRect 会失败（hr=E_FAIL）：不能退回鼠标位置，
         // 统一锚定到任务栏通知区域（TrayNotifyWnd）→ 面板贴着右下角、在任务栏上方弹出。
         Rectangle? anchor = null;
@@ -726,6 +939,7 @@ internal sealed class TrayAppContext : ApplicationContext
     private void ExitApp()
     {
         _flyout.Hide();
+        StopHoverUi();
         try { _stripTimer.Stop(); _strip.Dispose(); } catch { }
         RemoveIcon();
         _host.Dispose();
